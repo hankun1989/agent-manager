@@ -7,6 +7,7 @@ import type {
   MemoryEntry,
   Room,
   RoomActivityItem,
+  RoomCheckpoint,
   RoomGitStatus,
   RoomStatus,
   RoutineTask,
@@ -37,6 +38,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Send,
   Settings2,
   Trash2,
@@ -145,6 +147,11 @@ export function App() {
   const [roomUsage, setRoomUsage] = useState<UsageSummary>(EMPTY_USAGE);
   const [globalUsage, setGlobalUsage] = useState<UsageSummary>({ ...EMPTY_USAGE, scope: 'global' });
   const [gitStatus, setGitStatus] = useState<RoomGitStatus | null>(null);
+  const [checkpoints, setCheckpoints] = useState<RoomCheckpoint[]>([]);
+  const [selectedCheckpointDiff, setSelectedCheckpointDiff] = useState<{
+    checkpoint: RoomCheckpoint;
+    diffText: string;
+  } | null>(null);
   const [gitLoading, setGitLoading] = useState(false);
   const [gitNotice, setGitNotice] = useState<string | null>(null);
   const [defaultWorkspaceDir, setDefaultWorkspaceDir] = useState('');
@@ -233,6 +240,9 @@ export function App() {
       // 防止快切房间时旧请求的响应覆盖新房间状态
       if (activeRoomIdRef.current !== roomId) return;
       setGitStatus(res.git);
+      if (Array.isArray(res.git.checkpoints)) {
+        setCheckpoints(res.git.checkpoints);
+      }
     } finally {
       if (activeRoomIdRef.current === roomId) {
         setGitLoading(false);
@@ -249,6 +259,9 @@ export function App() {
     setArtifacts(detail.artifacts);
     setRoomUsage(detail.usage);
     setRoomActivities(detail.activities ?? []);
+    if (Array.isArray(detail.checkpoints)) {
+      setCheckpoints(detail.checkpoints);
+    }
     setRooms((prev) => prev.map((r) => (r.id === detail.room.id ? detail.room : r)));
   }, []);
 
@@ -260,12 +273,15 @@ export function App() {
     if (activeRoomId) {
       isNearBottomRef.current = true;
       setSelectedArtifact(null);
+      setSelectedCheckpointDiff(null);
       setGitNotice(null);
       void loadRoomDetail(activeRoomId);
       void refreshGit(activeRoomId);
     } else {
       setMessages([]);
       setArtifacts([]);
+      setCheckpoints([]);
+      setSelectedCheckpointDiff(null);
       setRoomActivities([]);
       setRoomUsage(EMPTY_USAGE);
       setGitStatus(null);
@@ -387,6 +403,13 @@ export function App() {
         if (evt.artifact.roomId !== activeRoomIdRef.current) return;
         setArtifacts((prev) =>
           prev.some((a) => a.id === evt.artifact.id) ? prev : [...prev, evt.artifact],
+        );
+        return;
+      }
+      if (evt.type === 'checkpoint:created') {
+        if (evt.checkpoint.roomId !== activeRoomIdRef.current) return;
+        setCheckpoints((prev) =>
+          prev.some((c) => c.id === evt.checkpoint.id) ? prev : [...prev, evt.checkpoint],
         );
       }
     }, () => {
@@ -611,6 +634,55 @@ export function App() {
       setActionBusy(false);
     }
   }, []);
+
+  const handleRespondPermission = useCallback(
+    async (permId: string, decision: 'approve' | 'reject') => {
+      const roomId = activeRoomIdRef.current;
+      if (!roomId) return;
+      await api.respondPermission(roomId, permId, decision);
+    },
+    [],
+  );
+
+  const handleViewCheckpointDiff = async (cp: RoomCheckpoint) => {
+    if (!activeRoom) return;
+    if (selectedCheckpointDiff?.checkpoint.id === cp.id) {
+      setSelectedCheckpointDiff(null);
+      return;
+    }
+    setGitLoading(true);
+    try {
+      const res = await api.getCheckpointDiff(activeRoom.id, cp.id);
+      setSelectedCheckpointDiff({ checkpoint: cp, diffText: res.diffText });
+    } catch (err) {
+      setGitNotice(`读取单步 Diff 失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setGitLoading(false);
+    }
+  };
+
+  const handleRollbackCheckpoint = async (cp: RoomCheckpoint) => {
+    if (!activeRoom) return;
+    if (
+      !window.confirm(
+        `确认将工作区回滚至「${cp.label}」吗？（系统会先自动保存一份回滚前备份快照，绝不丢失现有改动）`,
+      )
+    ) {
+      return;
+    }
+    setGitLoading(true);
+    setGitNotice(null);
+    try {
+      const res = await api.rollbackCheckpoint(activeRoom.id, cp.id);
+      setGitNotice(`已无损回滚至「${cp.label}」（恢复 ${res.restoredFilesCount} 个文件，已存自动备份）`);
+      setSelectedCheckpointDiff(null);
+      await refreshGit(activeRoom.id);
+    } catch (err) {
+      setGitNotice(`回滚失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setGitLoading(false);
+    }
+  };
 
   const handleMergeWorktree = async () => {
     if (!activeRoom) return;
@@ -1266,6 +1338,7 @@ export function App() {
                       actionBusy={actionBusy}
                       onApprovePlan={handleApprovePlan}
                       onRenegotiate={handleRenegotiate}
+                      onRespondPermission={handleRespondPermission}
                     />
                   );
                 })}
@@ -1901,7 +1974,74 @@ export function App() {
                     )}
                   </div>
 
-                  {gitStatus.changedFiles.length > 0 && (
+                  {checkpoints.length > 0 && (
+                    <div className="rounded-2xl border border-[#EAE0D3] bg-white p-3 shadow-2xs">
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[#6E5B4D]">
+                          步骤检查点 ({checkpoints.length}) · 单步 Diff 与时光回滚
+                        </span>
+                        {selectedCheckpointDiff && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCheckpointDiff(null)}
+                            className="text-[10px] font-medium text-[#C85A2B] hover:underline"
+                          >
+                            切回全区 Diff
+                          </button>
+                        )}
+                      </div>
+                      <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                        {[...checkpoints].reverse().map((cp) => {
+                          const isSelected = selectedCheckpointDiff?.checkpoint.id === cp.id;
+                          return (
+                            <div
+                              key={cp.id}
+                              className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-[11px] ${
+                                isSelected
+                                  ? 'border-[#E07A48] bg-[#FFF6EE]'
+                                  : 'border-[#EFE6D9] bg-[#FCF9F4]'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-semibold text-[#2E221B]">
+                                  {cp.label}
+                                </div>
+                                <div className="mt-0.5 text-[10px] text-[#8C7767]">
+                                  改动 {cp.changedFilesCount} 个文件 ·{' '}
+                                  {new Date(cp.createdAt).toLocaleTimeString('zh-CN', {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    second: '2-digit',
+                                  })}
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={gitLoading}
+                                  onClick={() => void handleViewCheckpointDiff(cp)}
+                                  className="rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-[10px] font-medium text-[#4A3A2E] hover:bg-[#FAF5EC]"
+                                >
+                                  {isSelected ? '收起' : '单步Diff'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={gitLoading}
+                                  onClick={() => void handleRollbackCheckpoint(cp)}
+                                  title="回滚工作区到此检查点（自动保存回滚前备份）"
+                                  className="flex items-center gap-0.5 rounded-lg border border-[#F0C8A8] bg-[#FFF4EB] px-2 py-1 text-[10px] font-semibold text-[#C85A2B] hover:bg-[#FFE8D6]"
+                                >
+                                  <RotateCcw className="h-2.5 w-2.5" /> 回滚
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {gitStatus.changedFiles.length > 0 && !selectedCheckpointDiff && (
                     <div className="rounded-2xl border border-[#EAE0D3] bg-white p-3">
                       <div className="mb-1.5 text-[11px] font-semibold text-[#6E5B4D]">变更文件列表</div>
                       <div className="space-y-1 font-mono text-[11px]">
@@ -1915,11 +2055,17 @@ export function App() {
                     </div>
                   )}
 
-                  {gitStatus.diffText ? (
+                  {(selectedCheckpointDiff ? selectedCheckpointDiff.diffText : gitStatus.diffText) ? (
                     <div className="rounded-2xl border border-[#EAE0D3] bg-white p-2.5">
-                      <div className="mb-1.5 text-[10px] font-semibold text-[#8C7767]">Diff 预览</div>
+                      <div className="mb-1.5 text-[10px] font-semibold text-[#8C7767]">
+                        {selectedCheckpointDiff
+                          ? `单步 Diff · ${selectedCheckpointDiff.checkpoint.label}`
+                          : '工作区汇总 Diff 预览'}
+                      </div>
                       <pre className="max-h-96 overflow-auto font-mono text-[10px] leading-relaxed">
-                        {gitStatus.diffText.split('\n').map((line, i) => (
+                        {(selectedCheckpointDiff ? selectedCheckpointDiff.diffText : gitStatus.diffText)
+                          .split('\n')
+                          .map((line, i) => (
                           <div
                             key={i}
                             className={

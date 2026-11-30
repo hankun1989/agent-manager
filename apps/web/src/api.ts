@@ -6,9 +6,12 @@ import type {
   CollaborationPlan,
   CreateRoomInput,
   DiscoveredCliCandidate,
+  GitChangedFile,
   MemoryEntry,
+  PendingPermissionRequest,
   Room,
   RoomActivityItem,
+  RoomCheckpoint,
   RoomGitStatus,
   RoutineTask,
   SequencedServerEvent,
@@ -110,6 +113,8 @@ export const api = {
       usage: UsageSummary;
       running: boolean;
       activities: RoomActivityItem[];
+      pendingPermissions?: PendingPermissionRequest[];
+      checkpoints?: RoomCheckpoint[];
       latestSeq?: number;
     }>(`/api/rooms/${id}`),
   getEventsAfter: (afterSeq: number) =>
@@ -118,6 +123,25 @@ export const api = {
     ),
   deleteRoom: (id: string) => request<{ deleted: boolean }>(`/api/rooms/${id}`, { method: 'DELETE' }),
   getRoomGit: (id: string) => request<{ git: RoomGitStatus }>(`/api/rooms/${id}/git`),
+  getCheckpointDiff: (roomId: string, cpId: string) =>
+    request<{ checkpoint: RoomCheckpoint; changedFiles: GitChangedFile[]; diffText: string }>(
+      `/api/rooms/${roomId}/checkpoints/${cpId}/diff`,
+    ),
+  rollbackCheckpoint: (roomId: string, cpId: string) =>
+    request<{ room: Room; backupCheckpoint: RoomCheckpoint | null; restoredFilesCount: number }>(
+      `/api/rooms/${roomId}/checkpoints/${cpId}/rollback`,
+      { method: 'POST' },
+    ),
+  respondPermission: (
+    roomId: string,
+    permId: string,
+    decision: 'approve' | 'reject',
+    optionId?: string,
+  ) =>
+    request<{ ok: boolean; request: PendingPermissionRequest }>(
+      `/api/rooms/${roomId}/permissions/${permId}/respond`,
+      { method: 'POST', body: JSON.stringify({ decision, optionId }) },
+    ),
   mergeRoomGit: (id: string, commitMessage?: string) =>
     request<{ merged: boolean; message: string; mergedCommit?: string }>(`/api/rooms/${id}/git/merge`, {
       method: 'POST',

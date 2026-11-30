@@ -3,10 +3,11 @@ import type {
   AttachmentItem,
   ChatMessage,
   CollaborationPlan,
+  PendingPermissionRequest,
   RoomActivityItem,
   UsageSummary,
 } from '@am/shared';
-import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, Loader2, ShieldAlert, XCircle } from 'lucide-react';
 import { memo, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -49,6 +50,7 @@ interface Props {
   actionBusy: boolean;
   onApprovePlan: (editedPlan: CollaborationPlan) => Promise<void>;
   onRenegotiate: (feedback: string) => Promise<void>;
+  onRespondPermission: (permId: string, decision: 'approve' | 'reject') => Promise<void>;
 }
 
 /**
@@ -66,8 +68,85 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   actionBusy,
   onApprovePlan,
   onRenegotiate,
+  onRespondPermission,
 }: Props) {
   const [isThinkingOpen, setIsThinkingOpen] = useState(false);
+  const [permBusy, setPermBusy] = useState(false);
+
+  if (msg.kind === 'permission_card' && msg.metadata?.permission) {
+    const perm = msg.metadata.permission as PendingPermissionRequest;
+    const isPending = perm.status === 'pending';
+    const handleDecision = async (decision: 'approve' | 'reject') => {
+      if (permBusy || !isPending) return;
+      setPermBusy(true);
+      try {
+        await onRespondPermission(perm.id, decision);
+      } finally {
+        setPermBusy(false);
+      }
+    };
+
+    return (
+      <div className="my-2 overflow-hidden rounded-3xl border border-[#F0B892] bg-[#FFF9F3] shadow-[0_8px_24px_rgba(180,95,40,0.10)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F2DFCF] bg-gradient-to-r from-[#FFF0E2] to-[#FFF8F1] px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4 text-[#C85A2B]" />
+            <span className="text-xs font-bold text-[#2E221B]">
+              {perm.agentName} 请求敏感操作授权
+            </span>
+            <span
+              className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                perm.riskLevel === 'high'
+                  ? 'bg-[#FFE4E4] text-[#B83B3B]'
+                  : 'bg-[#FEF3DF] text-[#B86A14]'
+              }`}
+            >
+              {perm.riskLevel === 'high' ? '高危命令' : '跨区路径'}
+            </span>
+          </div>
+          {perm.status === 'approved' && (
+            <span className="flex items-center gap-1 text-xs font-semibold text-[#2E7D58]">
+              <CheckCircle2 className="h-3.5 w-3.5" /> 你已允许本次操作
+            </span>
+          )}
+          {perm.status === 'rejected' && (
+            <span className="flex items-center gap-1 text-xs font-semibold text-[#B83B3B]">
+              <XCircle className="h-3.5 w-3.5" /> 已拒绝该操作
+            </span>
+          )}
+          {perm.status === 'cancelled' && (
+            <span className="text-xs font-medium text-[#8C7767]">已随任务暂停取消</span>
+          )}
+        </div>
+        <div className="space-y-2 px-5 py-3.5 text-xs">
+          <div className="font-semibold text-[#4A3A2E]">操作：{perm.toolTitle}</div>
+          <pre className="overflow-x-auto rounded-xl border border-[#EDE0D1] bg-white px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-[#5A483B]">
+            {perm.detail}
+          </pre>
+          {isPending && (
+            <div className="flex items-center justify-end gap-2 pt-1.5">
+              <button
+                type="button"
+                disabled={permBusy}
+                onClick={() => void handleDecision('reject')}
+                className="rounded-2xl border border-[#E5C9C9] bg-white px-4 py-1.5 text-xs font-semibold text-[#B83B3B] hover:bg-[#FFF2F2] disabled:opacity-50"
+              >
+                拒绝此操作
+              </button>
+              <button
+                type="button"
+                disabled={permBusy}
+                onClick={() => void handleDecision('approve')}
+                className="rounded-2xl bg-gradient-to-r from-[#3F8E68] to-[#2F7A57] px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-50"
+              >
+                {permBusy ? '确认中…' : '允许本次执行'}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (msg.kind === 'plan_card' && msg.metadata?.plan) {
     const cardPlan = msg.metadata.plan as CollaborationPlan;

@@ -10,6 +10,7 @@ import type {
   CollaborationPlan,
   MemoryEntry,
   Room,
+  RoomCheckpoint,
   RoomStatus,
   RoutineTask,
   UsageRecord,
@@ -165,6 +166,34 @@ export class AmDatabase {
       CREATE INDEX IF NOT EXISTS idx_artifacts_room ON artifacts(room_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_memories_ws ON memories(workspace_dir, pinned DESC, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_usage_room ON usage_records(room_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS checkpoints (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        step_id TEXT,
+        step_order INTEGER,
+        label TEXT NOT NULL,
+        tree_sha TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        ref_name TEXT NOT NULL,
+        parent_tree_sha TEXT,
+        changed_files_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS room_sessions (
+        room_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        access_mode TEXT NOT NULL,
+        provider_session_id TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (room_id, agent_id, cwd, access_mode),
+        FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_checkpoints_room ON checkpoints(room_id, created_at);
     `);
 
     // 兼容旧版库文件的平滑增量迁移
@@ -814,5 +843,99 @@ export class AmDatabase {
       .prepare('SELECT * FROM usage_records ORDER BY created_at DESC')
       .all() as Record<string, unknown>[];
     return this.aggregateUsageRows(rows, 'global');
+  }
+
+  // ==================== Git Checkpoints & Provider Sessions ====================
+
+  private mapCheckpointRow(row: Record<string, unknown>): RoomCheckpoint {
+    return {
+      id: String(row.id),
+      roomId: String(row.room_id),
+      stepId: row.step_id ? String(row.step_id) : undefined,
+      stepOrder: typeof row.step_order === 'number' ? row.step_order : undefined,
+      label: String(row.label),
+      treeSha: String(row.tree_sha),
+      commitSha: String(row.commit_sha),
+      refName: String(row.ref_name),
+      parentTreeSha: row.parent_tree_sha ? String(row.parent_tree_sha) : undefined,
+      changedFilesCount: Number(row.changed_files_count ?? 0),
+      createdAt: String(row.created_at),
+    };
+  }
+
+  saveCheckpoint(cp: RoomCheckpoint): RoomCheckpoint {
+    this.db
+      .prepare(
+        `INSERT INTO checkpoints (
+          id, room_id, step_id, step_order, label, tree_sha, commit_sha,
+          ref_name, parent_tree_sha, changed_files_count, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        cp.id,
+        cp.roomId,
+        cp.stepId ?? null,
+        cp.stepOrder ?? null,
+        cp.label,
+        cp.treeSha,
+        cp.commitSha,
+        cp.refName,
+        cp.parentTreeSha ?? null,
+        cp.changedFilesCount,
+        cp.createdAt,
+      );
+    return cp;
+  }
+
+  listCheckpoints(roomId: string): RoomCheckpoint[] {
+    const rows = this.db
+      .prepare('SELECT * FROM checkpoints WHERE room_id = ? ORDER BY created_at ASC, rowid ASC')
+      .all(roomId) as Record<string, unknown>[];
+    return rows.map((r) => this.mapCheckpointRow(r));
+  }
+
+  getCheckpoint(id: string): RoomCheckpoint | undefined {
+    const row = this.db.prepare('SELECT * FROM checkpoints WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapCheckpointRow(row) : undefined;
+  }
+
+  getRoomSession(
+    roomId: string,
+    agentId: string,
+    cwd: string,
+    accessMode: 'read_only' | 'workspace_write',
+  ): string | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT provider_session_id FROM room_sessions
+         WHERE room_id = ? AND agent_id = ? AND cwd = ? AND access_mode = ?`,
+      )
+      .get(roomId, agentId, cwd, accessMode) as { provider_session_id?: string } | undefined;
+    return row?.provider_session_id ? String(row.provider_session_id) : undefined;
+  }
+
+  saveRoomSession(
+    roomId: string,
+    agentId: string,
+    cwd: string,
+    accessMode: 'read_only' | 'workspace_write',
+    providerSessionId: string,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO room_sessions (
+          room_id, agent_id, cwd, access_mode, provider_session_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(room_id, agent_id, cwd, access_mode) DO UPDATE SET
+          provider_session_id=excluded.provider_session_id,
+          updated_at=excluded.updated_at`,
+      )
+      .run(roomId, agentId, cwd, accessMode, providerSessionId, new Date().toISOString());
+  }
+
+  clearRoomSessions(roomId: string): void {
+    this.db.prepare('DELETE FROM room_sessions WHERE room_id = ?').run(roomId);
   }
 }

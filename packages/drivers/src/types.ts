@@ -1,6 +1,14 @@
-import type { AgentConfig, AttachmentItem, ReasoningEffort } from '@am/shared';
+import type { AgentConfig, AttachmentItem, PermissionOptionItem, ReasoningEffort } from '@am/shared';
 
 export type DriverPhaseHint = 'negotiate' | 'execute' | 'review' | 'chat';
+
+/** 驱动层向编排器抛出的敏感操作交互式授权请求 */
+export interface DriverPermissionPrompt {
+  toolTitle: string;
+  detail: string;
+  riskLevel: 'medium' | 'high';
+  options: PermissionOptionItem[];
+}
 
 /** 单次调用本地 CLI / ACP 成员的运行参数 */
 export interface DriverRunOptions {
@@ -13,6 +21,10 @@ export interface DriverRunOptions {
   phaseHint?: DriverPhaseHint;
   /** 任务群或单步指定的推理强度覆盖 */
   effortOverride?: ReasoningEffort;
+  /** 可选：ACP 房间级热会话池作用域键（如 roomId:agentId:cwd），提供则在房间生命周期内复用热进程与 sessionId */
+  sessionScopeKey?: string;
+  /** 可选：CLI 延续已有会话 ID（如 Codex exec resume <thread_id>） */
+  resumeSessionId?: string;
   /** 附带给本次调用的文件/照片/表格/文件夹（CLI 会自动注入图片参数，ACP 会以多模态块发送） */
   attachments?: AttachmentItem[];
   /** 单次调用超时时间（毫秒），默认 15 分钟 */
@@ -21,6 +33,10 @@ export interface DriverRunOptions {
   signal?: AbortSignal;
   /** 实时流式增量回调 */
   onDelta?: (delta: { contentDelta?: string; thinkingDelta?: string }) => void;
+  /** 当 ACP 触发高危或跨目录敏感操作权限请求时，交由上层挂起等待人类拍板 */
+  onPermissionRequest?: (
+    req: DriverPermissionPrompt,
+  ) => Promise<{ outcome: 'selected' | 'cancelled'; optionId?: string }>;
 }
 
 /** 单次调用提取或估算的 Token 用量 */
@@ -40,6 +56,10 @@ export interface DriverRunResult {
   durationMs: number;
   rawEventsCount: number;
   usage: DriverUsageInfo;
+  /** 本轮产生或复用的底层会话标识（如 ACP sessionId 或 Codex thread_id） */
+  sessionId?: string;
+  /** 是否命中并复用了房间内已有的热会话 */
+  reusedSession?: boolean;
 }
 
 /** 当某些纯文本 CLI 不返回官方 usage 时，按中英混合文本做保守 Token 估算 */

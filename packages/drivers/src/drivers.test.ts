@@ -3,9 +3,11 @@ import test from 'node:test';
 import type { AgentConfig } from '@am/shared';
 import {
   buildCliArgs,
+  closeAcpSessionsByPrefix,
   extractUsageObject,
   parseCodexJsonlLine,
   parseMuseJsonlLine,
+  runAcpDriver,
   runCliDriver,
   stripAnsi,
 } from './index.js';
@@ -110,6 +112,125 @@ test('parseCodexJsonlLine flags turn.failed with fatalError', () => {
   );
   assert.equal(errEvt.recognized, true);
   assert.equal(errEvt.fatalError, 'quota exceeded');
+
+  const startedEvt = parseCodexJsonlLine(
+    JSON.stringify({ type: 'thread.started', thread_id: 'thread_uuid_001' }),
+  );
+  assert.equal(startedEvt.sessionId, 'thread_uuid_001');
+});
+
+test('runAcpDriver reuses warm pooled ACP session across turns and routes high-risk permission requests to callback', async () => {
+  const mockAcpServer = `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    let turn = 0;
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\\n');
+      } else if (msg.method === 'session/new') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'acp_sess_warm_1' } }) + '\\n');
+      } else if (msg.method === 'session/prompt') {
+        turn += 1;
+        if (turn === 2) {
+          // 第二轮模拟发起高危命令授权请求，等待客户端交互确认后再完成回合
+          const permId = 9001;
+          const pendingPromptId = msg.id;
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: permId,
+            method: 'session/request_permission',
+            params: {
+              toolCall: { title: 'Run rm -rf dist/legacy', rawInput: 'rm -rf dist/legacy' },
+              options: [
+                { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+                { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' }
+              ]
+            }
+          }) + '\\n');
+          rl.once('line', (permReplyLine) => {
+            const permReply = JSON.parse(permReplyLine);
+            const chosen = permReply.result?.outcome?.optionId || 'none';
+            process.stdout.write(JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: { update: { sessionUpdate: 'agent_message_chunk', content: { text: 'turn=' + turn + ',perm=' + chosen } } }
+            }) + '\\n');
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: pendingPromptId, result: { stopReason: 'end_turn' } }) + '\\n');
+          });
+        } else {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: { update: { sessionUpdate: 'agent_message_chunk', content: { text: 'turn=' + turn } } }
+          }) + '\\n');
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\\n');
+        }
+      } else if (msg.id !== undefined) {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');
+      }
+    });
+  `;
+
+  const acpAgent: AgentConfig = {
+    id: 'agent_acp_mock',
+    name: 'MockACP',
+    slug: 'mock-acp',
+    protocol: 'acp',
+    command: process.execPath,
+    args: ['-e', mockAcpServer],
+    promptMode: 'acp',
+    outputParser: 'acp_rpc',
+    avatarColor: '#8b5cf6',
+    icon: 'MA',
+    capabilities: {
+      summary: 'mock acp',
+      strengths: [],
+      canEditFiles: true,
+      canRunCommands: true,
+      speedTier: 'fast',
+    },
+    enabled: true,
+    isBuiltin: false,
+    detected: true,
+    healthStatus: 'ok',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const scopeKey = 'room_p2_test:agent_acp_mock:/tmp';
+  try {
+    const r1 = await runAcpDriver({
+      agent: acpAgent,
+      prompt: 'first turn',
+      cwd: '/tmp',
+      accessMode: 'workspace_write',
+      sessionScopeKey: scopeKey,
+    });
+    assert.equal(r1.content, 'turn=1');
+    assert.equal(r1.reusedSession, false);
+    assert.equal(r1.sessionId, 'acp_sess_warm_1');
+
+    let interceptedRisk = '';
+    const r2 = await runAcpDriver({
+      agent: acpAgent,
+      prompt: 'second turn on same warm process',
+      cwd: '/tmp',
+      accessMode: 'workspace_write',
+      sessionScopeKey: scopeKey,
+      onPermissionRequest: async (req) => {
+        interceptedRisk = req.riskLevel;
+        return { outcome: 'selected', optionId: 'allow_once' };
+      },
+    });
+    assert.equal(r2.reusedSession, true);
+    assert.equal(interceptedRisk, 'high');
+    assert.equal(r2.content, 'turn=2,perm=allow_once');
+  } finally {
+    const closed = closeAcpSessionsByPrefix('room_p2_test:');
+    assert.equal(closed, 1);
+  }
 });
 
 test('runCliDriver handles pre-aborted signal without TDZ error and rejects non-zero exit with partial stdout', async () => {

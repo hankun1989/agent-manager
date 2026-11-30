@@ -1,4 +1,4 @@
-import { runAgent, type DriverPhaseHint } from '@am/drivers';
+import { closeAcpSessionsByPrefix, runAgent, type DriverPhaseHint } from '@am/drivers';
 import type {
   AgentConfig,
   ArtifactItem,
@@ -6,12 +6,18 @@ import type {
   ChatMessage,
   CollaborationPlan,
   MemoryEntry,
+  PendingPermissionRequest,
   Room,
   RoomActivityItem,
+  RoomCheckpoint,
   RoomStatus,
   WorkflowStep,
 } from '@am/shared';
 import { nanoid } from 'nanoid';
+import {
+  captureRoomCheckpoint,
+  rollbackWorkspaceToCheckpoint,
+} from './checkpoints.js';
 import type { AmDatabase } from './db.js';
 import type { EventHub } from './hub.js';
 import {
@@ -48,6 +54,14 @@ export class RoomOrchestrator {
   private stoppingRooms = new Set<string>();
   private runPromises = new Map<string, Promise<void>>();
   private roomActivities = new Map<string, Map<string, RoomActivityItem>>();
+  private pendingPermissions = new Map<
+    string,
+    {
+      request: PendingPermissionRequest;
+      cardMessage: ChatMessage;
+      resolve: (res: { outcome: 'selected' | 'cancelled'; optionId?: string }) => void;
+    }
+  >();
 
   constructor(
     private db: AmDatabase,
@@ -97,6 +111,97 @@ export class RoomOrchestrator {
     const map = this.roomActivities.get(roomId);
     if (!map) return [];
     return Array.from(map.values());
+  }
+
+  /** 获取某房间正在等待人类拍板的敏感操作权限请求 */
+  getPendingPermissions(roomId: string): PendingPermissionRequest[] {
+    const out: PendingPermissionRequest[] = [];
+    for (const item of this.pendingPermissions.values()) {
+      if (item.request.roomId === roomId && item.request.status === 'pending') {
+        out.push(item.request);
+      }
+    }
+    return out;
+  }
+
+  /** 响应房间内的交互式敏感权限审批卡片（允许或拒绝） */
+  respondToPermission(
+    roomId: string,
+    permissionId: string,
+    decision: 'approve' | 'reject',
+    explicitOptionId?: string,
+  ): PendingPermissionRequest {
+    const entry = this.pendingPermissions.get(permissionId);
+    if (!entry || entry.request.roomId !== roomId) {
+      throw new Error('该权限请求已处理或已过期');
+    }
+    this.pendingPermissions.delete(permissionId);
+
+    const targetOpt = explicitOptionId
+      ? entry.request.options.find((o) => o.optionId === explicitOptionId)
+      : entry.request.options.find((o) =>
+          decision === 'approve'
+            ? o.kind.toLowerCase().includes('allow')
+            : o.kind.toLowerCase().includes('reject'),
+        );
+
+    const nowIso = new Date().toISOString();
+    const updatedReq: PendingPermissionRequest = {
+      ...entry.request,
+      status: decision === 'approve' ? 'approved' : 'rejected',
+      selectedOptionId: targetOpt?.optionId,
+      resolvedAt: nowIso,
+    };
+
+    if (this.db.getRoom(roomId)) {
+      const updatedMsg: ChatMessage = {
+        ...entry.cardMessage,
+        metadata: {
+          ...(entry.cardMessage.metadata ?? {}),
+          permission: updatedReq,
+        },
+      };
+      this.db.saveMessage(updatedMsg);
+      this.hub.broadcast({ type: 'message:completed', message: updatedMsg });
+      this.hub.broadcast({
+        type: 'permission:resolved',
+        roomId,
+        requestId: updatedReq.id,
+        status: updatedReq.status,
+        selectedOptionId: updatedReq.selectedOptionId,
+      });
+    }
+
+    if (decision === 'approve' && targetOpt?.optionId) {
+      entry.resolve({ outcome: 'selected', optionId: targetOpt.optionId });
+    } else if (decision === 'reject' && targetOpt?.optionId) {
+      entry.resolve({ outcome: 'selected', optionId: targetOpt.optionId });
+    } else {
+      entry.resolve({ outcome: 'cancelled' });
+    }
+
+    return updatedReq;
+  }
+
+  private cancelRoomPermissions(roomId: string) {
+    for (const [id, entry] of this.pendingPermissions.entries()) {
+      if (entry.request.roomId !== roomId) continue;
+      this.pendingPermissions.delete(id);
+      const cancelledReq: PendingPermissionRequest = {
+        ...entry.request,
+        status: 'cancelled',
+        resolvedAt: new Date().toISOString(),
+      };
+      if (this.db.getRoom(roomId)) {
+        const updatedMsg: ChatMessage = {
+          ...entry.cardMessage,
+          metadata: { ...(entry.cardMessage.metadata ?? {}), permission: cancelledReq },
+        };
+        this.db.saveMessage(updatedMsg);
+        this.hub.broadcast({ type: 'message:completed', message: updatedMsg });
+      }
+      entry.resolve({ outcome: 'cancelled' });
+    }
   }
 
   private upsertActivity(item: RoomActivityItem) {
@@ -266,18 +371,95 @@ export class RoomOrchestrator {
     let liveContentBuf = '';
     let lastActivityBroadcastMs = 0;
 
+    const effectiveCwd = room.worktreePath || room.workspaceDir || process.cwd();
+    const resumeSessionId = this.db.getRoomSession(room.id, agent.id, effectiveCwd, accessMode);
+    const sessionScopeKey = `${room.id}:${agent.id}:${effectiveCwd}`;
+
     let res;
     try {
       res = await runAgent({
         agent,
         prompt,
-        cwd: room.worktreePath || room.workspaceDir || process.cwd(),
+        cwd: effectiveCwd,
         accessMode,
         phaseHint,
         effortOverride: room.executionEffort,
+        sessionScopeKey,
+        resumeSessionId,
         attachments,
         timeoutMs,
         signal,
+        onPermissionRequest: async (permPrompt) => {
+          const permId = `perm_${nanoid(8)}`;
+          const nowIso = new Date().toISOString();
+          const cardMsgId = `msg_${nanoid(10)}`;
+          const reqObj: PendingPermissionRequest = {
+            id: permId,
+            roomId: room.id,
+            agentId: agent.id,
+            agentName: agent.name,
+            messageId: cardMsgId,
+            toolTitle: permPrompt.toolTitle,
+            detail: permPrompt.detail,
+            riskLevel: permPrompt.riskLevel,
+            options: permPrompt.options,
+            status: 'pending',
+            createdAt: nowIso,
+          };
+
+          const cardMsg: ChatMessage = {
+            id: cardMsgId,
+            roomId: room.id,
+            senderType: 'system',
+            senderId: agent.id,
+            senderName: `${agent.name} · 请求授权`,
+            roleBadge: permPrompt.riskLevel === 'high' ? '高危操作确认' : '跨区操作确认',
+            phase: room.status,
+            kind: 'permission_card',
+            content: permPrompt.detail,
+            metadata: { permission: reqObj },
+            createdAt: nowIso,
+          };
+
+          if (this.db.getRoom(room.id)) {
+            this.db.saveMessage(cardMsg);
+            this.hub.broadcast({ type: 'message:created', message: cardMsg });
+            this.hub.broadcast({ type: 'permission:requested', request: reqObj });
+          }
+
+          this.upsertActivity({
+            key: activityKey,
+            roomId: room.id,
+            agentId: agent.id,
+            agentName: agent.name,
+            roleBadge,
+            stageLabel: effectiveStage,
+            detail: `等待你在群聊确认敏感操作：${permPrompt.toolTitle}`,
+            messageId: msg?.id,
+            startedAt: startedAtIso,
+            updatedAt: nowIso,
+          });
+
+          return await new Promise<{ outcome: 'selected' | 'cancelled'; optionId?: string }>(
+            (resolve) => {
+              if (signal.aborted) {
+                resolve({ outcome: 'cancelled' });
+                return;
+              }
+              this.pendingPermissions.set(permId, { request: reqObj, cardMessage: cardMsg, resolve });
+              signal.addEventListener(
+                'abort',
+                () => {
+                  if (this.pendingPermissions.has(permId)) {
+                    this.pendingPermissions.delete(permId);
+                    resolve({ outcome: 'cancelled' });
+                  }
+                },
+                { once: true },
+              );
+            },
+          );
+        },
         onDelta: (delta) => {
           if (delta.thinkingDelta) liveThinkingBuf += delta.thinkingDelta;
           if (delta.contentDelta) liveContentBuf += delta.contentDelta;
@@ -342,6 +524,10 @@ export class RoomOrchestrator {
 
     if (!this.db.getRoom(room.id)) {
       return { message: msg, content: res.content, thinking: res.thinking };
+    }
+
+    if (res.sessionId) {
+      this.db.saveRoomSession(room.id, agent.id, effectiveCwd, accessMode, res.sessionId);
     }
 
     if (msg) {
@@ -987,6 +1173,7 @@ export class RoomOrchestrator {
 
     const controller = this.controllers.get(roomId);
     const pendingRun = this.runPromises.get(roomId);
+    this.cancelRoomPermissions(roomId);
     if (controller || pendingRun) {
       this.stoppingRooms.add(roomId);
       try {
@@ -1007,6 +1194,78 @@ export class RoomOrchestrator {
     if (latest.status === 'completed') return latest;
     const room = this.updateRoomStatus(latest, { status: 'paused' });
     return room ?? latest;
+  }
+
+  /**
+   * 将房间工作区与执行进度一键无损回滚至指定步骤 Checkpoint（回滚前自动生成备份快照）
+   */
+  async rollbackToCheckpoint(
+    roomId: string,
+    checkpointId: string,
+  ): Promise<{ room: Room; backupCheckpoint: RoomCheckpoint | null; restoredFilesCount: number }> {
+    const existing = this.db.getRoom(roomId);
+    if (!existing) throw new Error('任务群不存在');
+
+    const target = this.db.getCheckpoint(checkpointId);
+    if (!target || target.roomId !== roomId) {
+      throw new Error('未找到对应的步骤检查点');
+    }
+
+    let room = existing;
+    if (this.isRunning(roomId)) {
+      room = await this.pauseRoom(roomId);
+    }
+
+    const { backupCheckpoint, restoredFilesCount } = await rollbackWorkspaceToCheckpoint(
+      room,
+      target,
+    );
+    if (backupCheckpoint) {
+      this.db.saveCheckpoint(backupCheckpoint);
+      this.hub.broadcast({ type: 'checkpoint:created', checkpoint: backupCheckpoint });
+    }
+
+    // 清理旧会话池与持久化 session，防止智能体沿用回滚前的旧文件记忆
+    this.db.clearRoomSessions(roomId);
+    closeAcpSessionsByPrefix(`${roomId}:`);
+
+    let patchedPlan = room.plan;
+    if (patchedPlan) {
+      const targetOrder = target.stepOrder ?? 0;
+      const steps = patchedPlan.steps.map((s) => {
+        if (s.order <= targetOrder) return s;
+        return {
+          ...s,
+          status: 'pending' as const,
+          reviewVerdict: undefined,
+          reworkCount: 0,
+          startedAt: undefined,
+          finishedAt: undefined,
+        };
+      });
+      patchedPlan = { ...patchedPlan, steps };
+    }
+
+    const nextIdx = Math.max(
+      0,
+      (patchedPlan?.steps ?? []).findIndex((s) => s.status !== 'done'),
+    );
+    const updated = this.updateRoomStatus(room, {
+      status: 'paused',
+      currentStepIndex: nextIdx,
+      plan: patchedPlan,
+    });
+    const finalRoom = updated ?? room;
+
+    this.postSystemMessage(
+      finalRoom,
+      `⏪ 已将工作区无损回滚至检查点 **「${target.label}」**（恢复 ${restoredFilesCount} 个受管文件${
+        backupCheckpoint ? '，并已自动保存回滚前备份快照' : ''
+      }）。后续未完成环节已重置为待开始，可随时点击“继续执行”重跑。`,
+      'status',
+    );
+
+    return { room: finalRoom, backupCheckpoint, restoredFilesCount };
   }
 
   private launchExecutionLoop(room: Room) {
@@ -1033,6 +1292,21 @@ export class RoomOrchestrator {
     try {
       const steps: WorkflowStep[] = [...room.plan.steps];
       const MAX_AUTO_REWORK = 1;
+
+      // 在正式开工前捕获一份工作区基线 Checkpoint（若本群尚未打过快照）
+      const existingCheckpoints = this.db.listCheckpoints(room.id);
+      let latestTreeSha = existingCheckpoints[existingCheckpoints.length - 1]?.treeSha;
+      if (existingCheckpoints.length === 0 && (room.worktreePath || room.workspaceDir)) {
+        const baseline = await captureRoomCheckpoint(room, {
+          stepOrder: 0,
+          label: '开工前工作区基线',
+        }).catch(() => null);
+        if (baseline && this.db.getRoom(room.id)) {
+          this.db.saveCheckpoint(baseline);
+          this.hub.broadcast({ type: 'checkpoint:created', checkpoint: baseline });
+          latestTreeSha = baseline.treeSha;
+        }
+      }
 
       /** 判断某步骤有效的写权限模式（优先步骤级细粒度权限，其次角色级权限） */
       const resolveStepAccessMode = (step: WorkflowStep): 'read_only' | 'workspace_write' => {
@@ -1256,6 +1530,21 @@ export class RoomOrchestrator {
           currentStepIndex: i,
           plan: { ...room!.plan!, steps },
         });
+
+        // 每完成一个可写工作区环节，自动打一个零污染 Git Checkpoint 快照供单步 Diff 审查与一键回滚
+        if (room && accessMode === 'workspace_write') {
+          const stepCp = await captureRoomCheckpoint(room, {
+            stepId: step.id,
+            stepOrder: step.order,
+            label: `步骤 ${step.order} 完成：${step.title}`,
+            parentTreeSha: latestTreeSha,
+          }).catch(() => null);
+          if (stepCp && this.db.getRoom(room.id)) {
+            this.db.saveCheckpoint(stepCp);
+            this.hub.broadcast({ type: 'checkpoint:created', checkpoint: stepCp });
+            latestTreeSha = stepCp.treeSha;
+          }
+        }
       };
 
       // 按批次（Wave）推进：无依赖冲突的连续只读步骤自动并行加速，涉及写工作区的步骤严格独占串行

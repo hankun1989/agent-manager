@@ -200,6 +200,7 @@ export type MessageKind =
   | 'text'
   | 'proposal'
   | 'plan_card'
+  | 'permission_card'
   | 'step_start'
   | 'step_output'
   | 'usage_card'
@@ -253,6 +254,44 @@ export interface GitChangedFile {
   path: string;
 }
 
+/** 步骤级 Git Checkpoint 快照（基于隐藏 Git ref 与临时索引，零污染 git log，支持单步 Diff 与一键回滚） */
+export interface RoomCheckpoint {
+  id: string;
+  roomId: string;
+  stepId?: string;
+  stepOrder?: number;
+  label: string;
+  treeSha: string;
+  commitSha: string;
+  refName: string;
+  parentTreeSha?: string;
+  changedFilesCount: number;
+  createdAt: string;
+}
+
+/** 敏感/高危工具操作的交互式人工授权请求（借鉴 T3 Code session/request_permission） */
+export interface PermissionOptionItem {
+  optionId: string;
+  label: string;
+  kind: string;
+}
+
+export interface PendingPermissionRequest {
+  id: string;
+  roomId: string;
+  agentId: string;
+  agentName: string;
+  messageId?: string;
+  toolTitle: string;
+  detail: string;
+  riskLevel: 'medium' | 'high';
+  options: PermissionOptionItem[];
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  selectedOptionId?: string;
+  createdAt: string;
+  resolvedAt?: string;
+}
+
 /** 工作群 Git 状态与 Diff 快照 */
 export interface RoomGitStatus {
   isGitRepo: boolean;
@@ -264,6 +303,7 @@ export interface RoomGitStatus {
   changedFiles: GitChangedFile[];
   diffText: string;
   aheadCommits: number;
+  checkpoints?: RoomCheckpoint[];
 }
 
 /** 跨任务长期记忆分类 */
@@ -410,6 +450,15 @@ export type ServerEvent =
     }
   | { type: 'message:completed'; message: ChatMessage }
   | { type: 'artifact:created'; artifact: ArtifactItem }
+  | { type: 'permission:requested'; request: PendingPermissionRequest }
+  | {
+      type: 'permission:resolved';
+      roomId: string;
+      requestId: string;
+      status: PendingPermissionRequest['status'];
+      selectedOptionId?: string;
+    }
+  | { type: 'checkpoint:created'; checkpoint: RoomCheckpoint }
   | { type: 'agent:updated'; agent: AgentConfig }
   | { type: 'agent:deleted'; agentId: string }
   | { type: 'memory:updated'; memory: MemoryEntry }

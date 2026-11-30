@@ -7,6 +7,12 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import type { Room } from '@am/shared';
 import {
+  captureRoomCheckpoint,
+  cleanupRoomCheckpoints,
+  getCheckpointStepDiff,
+  rollbackWorkspaceToCheckpoint,
+} from './checkpoints.js';
+import {
   cleanupRoomWorktree,
   createRoomWorktree,
   getRoomGitStatus,
@@ -67,6 +73,80 @@ test('Git Worktree 隔离创建、Diff 预览与一键合并回主分支完整�
     assert.equal(await fs.readFile(path.join(repoDir, 'hello.txt'), 'utf8'), 'v1\nv2 from worktree\n');
 
     await cleanupRoomWorktree(room);
+  } finally {
+    await fs.rm(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('P2 Git Checkpoints：零污染捕获单步快照、精确单步 Diff 与一键双向无损时光回滚', async () => {
+  const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'am-cp-test-'));
+  const repoDir = path.join(baseDir, 'repo');
+  await fs.mkdir(repoDir, { recursive: true });
+
+  try {
+    await execFileAsync('git', ['init', '-b', 'main'], { cwd: repoDir });
+    await execFileAsync('git', ['config', 'user.email', 'test@am.local'], { cwd: repoDir });
+    await execFileAsync('git', ['config', 'user.name', 'AM Test'], { cwd: repoDir });
+    await fs.writeFile(path.join(repoDir, 'app.ts'), 'export const v = 1;\n', 'utf8');
+    await execFileAsync('git', ['add', '.'], { cwd: repoDir });
+    await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+    const room: Room = {
+      id: 'room_cp1',
+      title: 'Checkpoint 回滚测试',
+      objective: '验证快照与无损回滚',
+      workspaceDir: repoDir,
+      status: 'executing',
+      memberIds: [],
+      currentStepIndex: 0,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    // 1. 捕获开工前基线快照 cp0
+    const cp0 = await captureRoomCheckpoint(room, { stepOrder: 0, label: '开工前基线' });
+    assert.ok(cp0);
+    assert.equal(cp0.changedFilesCount, 0);
+
+    // 2. 模拟步骤 1 修改已有文件并创建新未追踪文件，捕获 cp1
+    await fs.writeFile(path.join(repoDir, 'app.ts'), 'export const v = 2;\n', 'utf8');
+    await fs.writeFile(path.join(repoDir, 'new-helper.ts'), 'export const h = true;\n', 'utf8');
+    const cp1 = await captureRoomCheckpoint(room, {
+      stepId: 'step_1',
+      stepOrder: 1,
+      label: '步骤 1 完成',
+      parentTreeSha: cp0.treeSha,
+    });
+    assert.ok(cp1);
+    assert.equal(cp1.changedFilesCount, 2);
+
+    // 验证主分支 git log 零污染（仍只有初始 1 个提交）
+    const { stdout: logCount } = await execFileAsync('git', ['rev-list', '--count', 'HEAD'], {
+      cwd: repoDir,
+    });
+    assert.equal(logCount.trim(), '1');
+
+    // 3. 验证单步 Diff 精确归因
+    const stepDiff = await getCheckpointStepDiff(room, cp1);
+    assert.equal(stepDiff.changedFiles.length, 2);
+    assert.ok(stepDiff.diffText.includes('+export const v = 2;'));
+    assert.ok(stepDiff.diffText.includes('+export const h = true;'));
+
+    // 4. 一键无损回滚到基线 cp0：修改还原为 v=1，新增未追踪文件被清理，同时生成 backupCheckpoint
+    const rb = await rollbackWorkspaceToCheckpoint(room, cp0);
+    assert.ok(rb.backupCheckpoint);
+    assert.equal(await fs.readFile(path.join(repoDir, 'app.ts'), 'utf8'), 'export const v = 1;\n');
+    await assert.rejects(() => fs.access(path.join(repoDir, 'new-helper.ts')));
+
+    // 5. 后悔药验证：再回滚到自动备份快照 backupCheckpoint，所有改动与新文件完好找回！
+    await rollbackWorkspaceToCheckpoint(room, rb.backupCheckpoint!);
+    assert.equal(await fs.readFile(path.join(repoDir, 'app.ts'), 'utf8'), 'export const v = 2;\n');
+    assert.equal(
+      await fs.readFile(path.join(repoDir, 'new-helper.ts'), 'utf8'),
+      'export const h = true;\n',
+    );
+
+    await cleanupRoomCheckpoints(room);
   } finally {
     await fs.rm(baseDir, { recursive: true, force: true });
   }

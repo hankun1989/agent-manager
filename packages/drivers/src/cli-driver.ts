@@ -101,9 +101,30 @@ function formatCliFailureMessage(agentName: string, exitCode: number, rawStderr:
 }
 
 /**
- * Headless CLI 统一驱动：支持 arg / stdin / file 传参，支持 JSONL 与纯文本实时流式解析
+ * Headless CLI 统一驱动：支持 arg / stdin / file 传参，支持 Codex 会话恢复（exec resume）与 JSONL/纯文本流式解析
  */
 export async function runCliDriver(options: DriverRunOptions): Promise<DriverRunResult> {
+  if (options.resumeSessionId) {
+    const cmdName = path.basename(options.agent.command).toLowerCase();
+    if (cmdName.includes('codex')) {
+      try {
+        return await runCliDriverOnce(options, options.resumeSessionId);
+      } catch (err) {
+        // 若用户主动中止则直接抛出；若因旧会话过期恢复失败，自动无感降级为新建会话重试
+        if (options.signal?.aborted) throw err;
+        options.onDelta?.({
+          thinkingDelta: '[会话提示] 历史 CLI 会话无法直接恢复，已自动新建会话继续执行…\n',
+        });
+      }
+    }
+  }
+  return runCliDriverOnce(options, undefined);
+}
+
+async function runCliDriverOnce(
+  options: DriverRunOptions,
+  codexResumeId?: string,
+): Promise<DriverRunResult> {
   const { agent, prompt, cwd, accessMode, onDelta, signal } = options;
   const timeoutMs = options.timeoutMs ?? 15 * 60 * 1000;
   const start = Date.now();
@@ -173,16 +194,33 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
     }
   }
 
-  // Codex 防 ARG_MAX 升级：即便旧配置仍为 promptMode='arg' + '{{prompt}}'，也自动无感切为 '-' + stdin 管道传参
+  // Codex 防 ARG_MAX 升级与同房间同权限会话复用（codex exec resume <sessionId> -）
   let effectivePromptMode = agent.promptMode;
-  let templateArgs = agent.args;
-  if (cmdName.includes('codex') && effectivePromptMode === 'arg' && templateArgs.includes('{{prompt}}')) {
-    templateArgs = templateArgs.map((a) => (a === '{{prompt}}' ? '-' : a));
+  let args: string[];
+  if (cmdName.includes('codex') && codexResumeId) {
+    const sandboxVal = accessMode === 'workspace_write' ? 'workspace-write' : 'read-only';
+    args = [
+      'exec',
+      'resume',
+      '--json',
+      '--skip-git-repo-check',
+      '-c',
+      `sandbox_mode="${sandboxVal}"`,
+      ...extraRuntimeArgs,
+      ...extraImageArgs,
+      codexResumeId,
+      '-',
+    ];
     effectivePromptMode = 'stdin';
+  } else {
+    let templateArgs = agent.args;
+    if (cmdName.includes('codex') && effectivePromptMode === 'arg' && templateArgs.includes('{{prompt}}')) {
+      templateArgs = templateArgs.map((a) => (a === '{{prompt}}' ? '-' : a));
+      effectivePromptMode = 'stdin';
+    }
+    const combinedModeArgs = [...filteredModeArgs, ...extraRuntimeArgs, ...extraImageArgs];
+    args = buildCliArgs(templateArgs, { prompt, cwd, promptFile: tempPromptFile }, combinedModeArgs);
   }
-
-  const combinedModeArgs = [...filteredModeArgs, ...extraRuntimeArgs, ...extraImageArgs];
-  const args = buildCliArgs(templateArgs, { prompt, cwd, promptFile: tempPromptFile }, combinedModeArgs);
 
   try {
     return await new Promise<DriverRunResult>((resolve, reject) => {
@@ -202,6 +240,7 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
       let stdoutLineBuf = '';
       let rawEventsCount = 0;
       let exactUsage: DriverUsageInfo | undefined;
+      let capturedSessionId: string | undefined = codexResumeId;
       let fatalStreamError: string | undefined;
       let exited = false;
       let settled = false;
@@ -241,6 +280,8 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
             cachedInputTokens: 0,
             exact: false,
           },
+          sessionId: capturedSessionId,
+          reusedSession: Boolean(codexResumeId),
         });
       };
 
@@ -272,6 +313,9 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
         }
         if (parsed.fatalError) {
           fatalStreamError = parsed.fatalError;
+        }
+        if (parsed.sessionId) {
+          capturedSessionId = parsed.sessionId;
         }
         if (parsed.usage) {
           if (!exactUsage) {

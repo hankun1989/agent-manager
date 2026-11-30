@@ -14,6 +14,8 @@ export interface ParsedLineDelta {
   finalSnapshot?: string;
   /** 若该事件包含 CLI 原生返回的精确 Token 用量，则提取出来 */
   usage?: DriverUsageInfo;
+  /** 若该事件携带会话/线程 ID（如 Codex thread.started），提取供同房间同权限续聊复用 */
+  sessionId?: string;
   /** 若该事件明确表示本轮协议/执行失败（如 turn.failed / error），用于阻断误判为完成 */
   fatalError?: string;
   recognized: boolean;
@@ -87,6 +89,15 @@ export function parseCodexJsonlLine(line: string): ParsedLineDelta {
   }
 
   const type = String(evt.type ?? '');
+
+  if (type === 'thread.started' || type === 'session.started') {
+    const sid = typeof evt.thread_id === 'string'
+      ? evt.thread_id
+      : typeof evt.session_id === 'string'
+        ? evt.session_id
+        : undefined;
+    return { sessionId: sid, recognized: true };
+  }
 
   if (type === 'turn.started') {
     return { thinkingDelta: '[思考中] 正在分析上下文并规划执行步骤…\n', recognized: true };

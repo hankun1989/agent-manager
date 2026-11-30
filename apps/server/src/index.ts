@@ -5,6 +5,8 @@ import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import {
+  closeAcpSessionsByPrefix,
+  closeAllAcpSessions,
   discoverLocalClis,
   expandHomePath,
   loadCustomYamlAdapters,
@@ -29,6 +31,7 @@ import Fastify from 'fastify';
 import { nanoid } from 'nanoid';
 import YAML from 'yaml';
 import { AttachmentStore, type UploadedFilePayload } from './attachments.js';
+import { cleanupRoomCheckpoints, getCheckpointStepDiff } from './checkpoints.js';
 import { AmDatabase } from './db.js';
 import { EventHub } from './hub.js';
 import { RoomOrchestrator } from './orchestrator.js';
@@ -248,6 +251,7 @@ export async function createServer(options?: {
   const app = Fastify({ logger: false, bodyLimit: 50 * 1024 * 1024 });
   app.addHook('onClose', async () => {
     scheduler.stop();
+    closeAllAcpSessions();
   });
 
   await app.register(cors, {
@@ -581,6 +585,8 @@ export async function createServer(options?: {
       usage: db.getRoomUsageSummary(room.id),
       running,
       activities,
+      pendingPermissions: orchestrator.getPendingPermissions(room.id),
+      checkpoints: db.listCheckpoints(room.id),
       latestSeq: hub.getLatestSeq(),
     };
   });
@@ -591,6 +597,8 @@ export async function createServer(options?: {
     if (orchestrator.isRunning(req.params.id)) {
       await orchestrator.pauseRoom(req.params.id);
     }
+    closeAcpSessionsByPrefix(`${req.params.id}:`);
+    await cleanupRoomCheckpoints(existing);
     await cleanupRoomWorktree(existing);
     db.deleteRoom(req.params.id);
     hub.broadcast({ type: 'room:deleted', roomId: req.params.id });
@@ -601,7 +609,54 @@ export async function createServer(options?: {
     const room = db.getRoom(req.params.id);
     if (!room) return reply.code(404).send({ error: '任务群不存在' });
     const git = await getRoomGitStatus(room);
-    return { git };
+    return {
+      git: {
+        ...git,
+        checkpoints: db.listCheckpoints(room.id),
+      },
+    };
+  });
+
+  app.get<{ Params: { id: string; cpId: string } }>(
+    '/api/rooms/:id/checkpoints/:cpId/diff',
+    async (req, reply) => {
+      const room = db.getRoom(req.params.id);
+      if (!room) return reply.code(404).send({ error: '任务群不存在' });
+      const cp = db.getCheckpoint(req.params.cpId);
+      if (!cp || cp.roomId !== room.id) return reply.code(404).send({ error: '检查点不存在' });
+      const diff = await getCheckpointStepDiff(room, cp);
+      return { checkpoint: cp, ...diff };
+    },
+  );
+
+  app.post<{ Params: { id: string; cpId: string } }>(
+    '/api/rooms/:id/checkpoints/:cpId/rollback',
+    async (req, reply) => {
+      try {
+        const res = await orchestrator.rollbackToCheckpoint(req.params.id, req.params.cpId);
+        return res;
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
+  app.post<{
+    Params: { id: string; permId: string };
+    Body: { decision: 'approve' | 'reject'; optionId?: string };
+  }>('/api/rooms/:id/permissions/:permId/respond', async (req, reply) => {
+    const decision = req.body?.decision === 'approve' ? 'approve' : 'reject';
+    try {
+      const request = orchestrator.respondToPermission(
+        req.params.id,
+        req.params.permId,
+        decision,
+        req.body?.optionId,
+      );
+      return { ok: true, request };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.post<{ Params: { id: string }; Body: { commitMessage?: string } }>(
