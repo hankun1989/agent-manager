@@ -19,15 +19,10 @@ export type HealthStatus = 'unknown' | 'ok' | 'error';
 
 /** 成员能力画像（供群内动态协商分工参考） */
 export interface AgentCapabilities {
-  /** 一句话自我介绍与能力边界 */
   summary: string;
-  /** 擅长领域标签 */
   strengths: string[];
-  /** 是否具备编辑本地文件能力 */
   canEditFiles: boolean;
-  /** 是否具备执行终端命令能力 */
   canRunCommands: boolean;
-  /** 速度与思考深度特征 */
   speedTier: SpeedTier;
 }
 
@@ -35,29 +30,20 @@ export interface AgentCapabilities {
 export interface AgentConfig {
   id: string;
   name: string;
-  /** 短标识，用于群内 @slug 提及 */
   slug: string;
   protocol: AgentProtocol;
-  /** 可执行命令或绝对路径 */
   command: string;
-  /** 参数模板，支持 {{prompt}} / {{cwd}} / {{promptFile}} */
   args: string[];
   promptMode: PromptMode;
   outputParser: OutputParser;
-  /** 只读阶段（协商/审查）附加参数 */
   readOnlyArgs?: string[];
-  /** 写权限阶段（执行）附加参数 */
   writeArgs?: string[];
-  /** 额外环境变量 */
   env?: Record<string, string>;
   avatarColor: string;
   icon: string;
   capabilities: AgentCapabilities;
-  /** 是否在工作台中启用显示（false 表示隐藏，历史消息保留） */
   enabled: boolean;
-  /** 是否为系统预置模板（同样允许隐藏或删除） */
   isBuiltin: boolean;
-  /** 自动扫描结果：本机是否找到对应命令 */
   detected: boolean;
   detectedPath?: string;
   detectedVersion?: string;
@@ -67,7 +53,6 @@ export interface AgentConfig {
   updatedAt: string;
 }
 
-/** 创建或更新成员的输入负载 */
 export interface UpsertAgentInput {
   name: string;
   slug: string;
@@ -94,7 +79,6 @@ export type RoomStatus =
   | 'paused'
   | 'completed';
 
-/** 成员在本任务中动态分配到的角色 */
 export interface RoleAssignment {
   agentId: string;
   agentName: string;
@@ -103,10 +87,8 @@ export interface RoleAssignment {
   writeAccess: 'read_only' | 'workspace_write';
 }
 
-/** 流程步骤状态 */
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
 
-/** 流程中的单个执行环节 */
 export interface WorkflowStep {
   id: string;
   order: number;
@@ -121,7 +103,6 @@ export interface WorkflowStep {
   artifactId?: string;
 }
 
-/** 经群内协商产生、待人类拍板的协作方案 */
 export interface CollaborationPlan {
   version: number;
   summary: string;
@@ -132,12 +113,23 @@ export interface CollaborationPlan {
   approvedAt?: string;
 }
 
-/** 任务工作群实体 */
+/** 任务工作群实体（支持独立 Git Worktree 分支隔离） */
 export interface Room {
   id: string;
   title: string;
   objective: string;
+  /** 原始绑定工作区目录 */
   workspaceDir: string;
+  /** 是否开启独立 Git Worktree 隔离 */
+  useWorktree?: boolean;
+  /** 独立 Worktree 实际路径（开启隔离时由系统自动创建） */
+  worktreePath?: string;
+  /** 独立 Worktree 分支名 */
+  worktreeBranch?: string;
+  /** 独立 Worktree 基于哪个基础分支创建 */
+  baseBranch?: string;
+  /** 若由定时例行任务触发，记录来源 routineId */
+  routineId?: string;
   status: RoomStatus;
   memberIds: string[];
   facilitatorId?: string;
@@ -147,28 +139,27 @@ export interface Room {
   updatedAt: string;
 }
 
-/** 创建任务群负载 */
 export interface CreateRoomInput {
   title: string;
   objective: string;
   workspaceDir?: string;
+  /** 是否为该任务群自动创建独立 Git Worktree 分支（防止多任务改动冲突） */
+  useWorktree?: boolean;
   memberIds: string[];
   facilitatorId?: string;
-  /** 创建后是否立即进入协商阶段 */
   autoStartNegotiation?: boolean;
 }
 
-/** 群消息类型 */
 export type MessageKind =
   | 'text'
   | 'proposal'
   | 'plan_card'
   | 'step_start'
   | 'step_output'
+  | 'usage_card'
   | 'status'
   | 'error';
 
-/** 群聊消息 */
 export interface ChatMessage {
   id: string;
   roomId: string;
@@ -184,7 +175,6 @@ export interface ChatMessage {
   createdAt: string;
 }
 
-/** 群内沉淀的共享产物 */
 export interface ArtifactItem {
   id: string;
   roomId: string;
@@ -197,7 +187,6 @@ export interface ArtifactItem {
   createdAt: string;
 }
 
-/** 扫描发现的本机 CLI 候选项 */
 export interface DiscoveredCliCandidate {
   presetId: string;
   name: string;
@@ -208,6 +197,139 @@ export interface DiscoveredCliCandidate {
   detectedVersion?: string;
   alreadyRegistered: boolean;
   preset: UpsertAgentInput;
+}
+
+// ==================== 借鉴 OpenBot 的扩展能力模型 ====================
+
+/** Git 变更文件条目 */
+export interface GitChangedFile {
+  status: string;
+  path: string;
+}
+
+/** 工作群 Git 状态与 Diff 快照 */
+export interface RoomGitStatus {
+  isGitRepo: boolean;
+  effectiveDir: string;
+  usingWorktree: boolean;
+  branch?: string;
+  baseBranch?: string;
+  worktreePath?: string;
+  changedFiles: GitChangedFile[];
+  diffText: string;
+  aheadCommits: number;
+}
+
+/** 跨任务长期记忆分类 */
+export type MemoryCategory = 'preference' | 'architecture' | 'lesson' | 'context';
+
+/** 跨任务长期记忆条目（按工作区或全局沉淀，自动注入新任务群） */
+export interface MemoryEntry {
+  id: string;
+  /** 绑定工作区路径；'__global__' 表示全局跨项目记忆 */
+  workspaceDir: string;
+  category: MemoryCategory;
+  title: string;
+  content: string;
+  /** 来源：手动录入或任务群自动复盘 */
+  source: 'manual' | 'auto_room';
+  sourceRoomId?: string;
+  pinned: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertMemoryInput {
+  workspaceDir: string;
+  category: MemoryCategory;
+  title: string;
+  content: string;
+  pinned?: boolean;
+}
+
+/** 定时例行任务（Routines）：周期性自动拉群执行，可选自动执行或等待拍板 */
+export interface RoutineTask {
+  id: string;
+  name: string;
+  objective: string;
+  workspaceDir: string;
+  useWorktree: boolean;
+  memberIds: string[];
+  /** 触发频率（支持预设间隔或每日定点 HH:MM） */
+  scheduleKind: 'interval_minutes' | 'daily_time';
+  /** interval_minutes 时为分钟数字符串（如 "60"）；daily_time 时为 "09:00" */
+  scheduleValue: string;
+  /**
+   * 审批策略：
+   * - wait_approval：自动协商完停在「待你拍板」，安全可控（默认）
+   * - auto_execute：自动协商并立即按方案执行（适合只读巡检/日报）
+   */
+  approvalPolicy: 'wait_approval' | 'auto_execute';
+  enabled: boolean;
+  lastRunAt?: string;
+  lastRoomId?: string;
+  nextRunAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertRoutineInput {
+  name: string;
+  objective: string;
+  workspaceDir?: string;
+  useWorktree?: boolean;
+  memberIds: string[];
+  scheduleKind: 'interval_minutes' | 'daily_time';
+  scheduleValue: string;
+  approvalPolicy?: 'wait_approval' | 'auto_execute';
+  enabled?: boolean;
+}
+
+/** 单次 CLI / ACP 调用的资源与用量记录 */
+export interface UsageRecord {
+  id: string;
+  roomId: string;
+  agentId: string;
+  agentName: string;
+  phase: RoomStatus;
+  durationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  /** true 表示来自 CLI 原生 JSONL/ACP 返回的精确 Token，false 表示基于字符数的估算值 */
+  exact: boolean;
+  promptChars: number;
+  outputChars: number;
+  createdAt: string;
+}
+
+/** 单个 CLI 在某任务或全局维度上的聚合用量 */
+export interface AgentUsageAggregate {
+  agentId: string;
+  agentName: string;
+  calls: number;
+  durationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  totalTokens: number;
+  hasExactTokens: boolean;
+  allExactTokens: boolean;
+  promptChars: number;
+  outputChars: number;
+}
+
+/** 任务群或全局的 CLI 用量汇总报告 */
+export interface UsageSummary {
+  scope: 'room' | 'global';
+  roomId?: string;
+  totalCalls: number;
+  totalDurationMs: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCachedInputTokens: number;
+  totalTokens: number;
+  byAgent: AgentUsageAggregate[];
 }
 
 /** WebSocket 服务端实时推送事件 */
@@ -226,21 +348,24 @@ export type ServerEvent =
   | { type: 'artifact:created'; artifact: ArtifactItem }
   | { type: 'agent:updated'; agent: AgentConfig }
   | { type: 'agent:deleted'; agentId: string }
+  | { type: 'memory:updated'; memory: MemoryEntry }
+  | { type: 'memory:deleted'; memoryId: string }
+  | { type: 'routine:updated'; routine: RoutineTask }
+  | { type: 'routine:deleted'; routineId: string }
+  | { type: 'usage:updated'; roomId: string; summary: UsageSummary }
   | { type: 'error'; roomId?: string; message: string };
 
-/** 供前端与后端通用的 JSON 提取辅助：从可能带 Markdown 代码块的文本中提取首个 JSON 对象 */
+/** 从可能带 Markdown 代码块的文本中提取首个 JSON 对象 */
 export function extractJsonObject<T = Record<string, unknown>>(raw: string): T | null {
   const trimmed = raw.trim();
-  // 1. 优先尝试提取 ```json ... ``` 代码块
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced?.[1]) {
     try {
       return JSON.parse(fenced[1].trim()) as T;
     } catch {
-      // 继续回退解析
+      // 继续回退
     }
   }
-  // 2. 尝试提取最外层 { ... }
   const firstBrace = trimmed.indexOf('{');
   const lastBrace = trimmed.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace > firstBrace) {

@@ -1,4 +1,5 @@
 import type { OutputParser } from '@am/shared';
+import type { DriverUsageInfo } from './types.js';
 
 /** 移除终端 ANSI 颜色和控制序列，保证群聊正文干净可读 */
 export function stripAnsi(input: string): string {
@@ -11,7 +12,31 @@ export interface ParsedLineDelta {
   thinkingDelta?: string;
   /** 若该事件包含完整替换文本而非增量（如最终汇总事件），则标记为 snapshot */
   finalSnapshot?: string;
+  /** 若该事件包含 CLI 原生返回的精确 Token 用量，则提取出来 */
+  usage?: DriverUsageInfo;
   recognized: boolean;
+}
+
+/** 从各类 CLI/ACP 的 usage 对象中标准化提取精确 Token 数 */
+export function extractUsageObject(raw: unknown): DriverUsageInfo | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const input = Number(obj.input_tokens ?? obj.inputTokens ?? obj.prompt_tokens ?? obj.promptTokens ?? NaN);
+  const output = Number(
+    obj.output_tokens ?? obj.outputTokens ?? obj.completion_tokens ?? obj.completionTokens ?? NaN,
+  );
+  const cached = Number(
+    obj.cached_input_tokens ?? obj.cachedInputTokens ?? obj.cache_read_input_tokens ?? 0,
+  );
+  if (Number.isFinite(input) || Number.isFinite(output)) {
+    return {
+      inputTokens: Number.isFinite(input) ? Math.max(0, Math.round(input)) : 0,
+      outputTokens: Number.isFinite(output) ? Math.max(0, Math.round(output)) : 0,
+      cachedInputTokens: Number.isFinite(cached) ? Math.max(0, Math.round(cached)) : 0,
+      exact: true,
+    };
+  }
+  return undefined;
 }
 
 /** 安全地从嵌套对象中提取文本内容 */
@@ -99,6 +124,12 @@ export function parseCodexJsonlLine(line: string): ParsedLineDelta {
     return { contentDelta: delta, recognized: true };
   }
 
+  // Codex turn.completed / response.completed 携带精确 Token 用量
+  if (evt.usage) {
+    const usage = extractUsageObject(evt.usage);
+    if (usage) return { usage, recognized: true };
+  }
+
   // 错误事件
   if (type === 'error' || type === 'turn.failed') {
     const msg =
@@ -131,6 +162,7 @@ export function parseMuseJsonlLine(line: string): ParsedLineDelta {
   }
 
   const type = String(evt.type ?? evt.event ?? '').toLowerCase();
+  const inlineUsage = extractUsageObject(evt.usage ?? (evt.metrics as Record<string, unknown> | undefined)?.usage);
 
   // 思考/工具调用类事件
   if (type.includes('thought') || type.includes('reasoning') || type.includes('thinking')) {
@@ -162,8 +194,12 @@ export function parseMuseJsonlLine(line: string): ParsedLineDelta {
   ) {
     const text = extractTextField(evt.output ?? evt.result ?? evt.text ?? evt.content ?? evt.message);
     if (text) {
-      return { finalSnapshot: text, recognized: true };
+      return { finalSnapshot: text, usage: inlineUsage, recognized: true };
     }
+  }
+
+  if (inlineUsage) {
+    return { usage: inlineUsage, recognized: true };
   }
 
   // 通用兜底：若对象直接带有 text/content 且非系统日志

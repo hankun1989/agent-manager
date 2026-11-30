@@ -4,6 +4,7 @@ import type {
   ArtifactItem,
   ChatMessage,
   CollaborationPlan,
+  MemoryEntry,
   Room,
   RoomStatus,
 } from '@am/shared';
@@ -116,7 +117,7 @@ export class RoomOrchestrator {
     const res = await runAgent({
       agent,
       prompt,
-      cwd: room.workspaceDir || process.cwd(),
+      cwd: room.worktreePath || room.workspaceDir || process.cwd(),
       accessMode,
       signal,
       onDelta: (delta) => {
@@ -140,13 +141,32 @@ export class RoomOrchestrator {
       this.hub.broadcast({ type: 'message:completed', message: msg });
     }
 
+    // 记录本次 CLI / ACP 调用的真实或估算用量，并实时推送任务群最新用量统计
+    this.db.saveUsageRecord({
+      id: `usg_${nanoid(10)}`,
+      roomId: room.id,
+      agentId: agent.id,
+      agentName: agent.name,
+      phase: room.status,
+      durationMs: res.durationMs,
+      inputTokens: res.usage.inputTokens,
+      outputTokens: res.usage.outputTokens,
+      cachedInputTokens: res.usage.cachedInputTokens,
+      exact: res.usage.exact,
+      promptChars: prompt.length,
+      outputChars: (res.content || '').length,
+      createdAt: new Date().toISOString(),
+    });
+    const roomUsage = this.db.getRoomUsageSummary(room.id);
+    this.hub.broadcast({ type: 'usage:updated', roomId: room.id, summary: roomUsage });
+
     return { message: msg, content: res.content, thinking: res.thinking };
   }
 
   /**
    * 阶段 2：启动或带用户意见重新启动「自主协商分工」
    */
-  startNegotiation(roomId: string, userFeedback?: string): void {
+  startNegotiation(roomId: string, userFeedback?: string, autoApprove = false): void {
     if (this.runningRooms.has(roomId)) {
       throw new Error('该工作群正在执行任务，请先暂停后再触发新的协商');
     }
@@ -162,10 +182,12 @@ export class RoomOrchestrator {
     this.controllers.set(roomId, controller);
     this.runningRooms.add(roomId);
 
-    void this.runNegotiationFlow(room, members, controller.signal, userFeedback).finally(() => {
-      this.controllers.delete(roomId);
-      this.runningRooms.delete(roomId);
-    });
+    void this.runNegotiationFlow(room, members, controller.signal, userFeedback, autoApprove).finally(
+      () => {
+        this.controllers.delete(roomId);
+        this.runningRooms.delete(roomId);
+      },
+    );
   }
 
   private async runNegotiationFlow(
@@ -173,15 +195,19 @@ export class RoomOrchestrator {
     members: AgentConfig[],
     signal: AbortSignal,
     userFeedback?: string,
+    autoApprove = false,
   ) {
     let room = this.updateRoomStatus(initialRoom, { status: 'negotiating' });
+    const workspaceMemories = this.db.listMemories(room.workspaceDir || '__global__');
 
     try {
       this.postSystemMessage(
         room,
         userFeedback
           ? `收到你的调整意见，已召集 ${members.map((m) => m.name).join('、')} 按只读模式重新商量角色分工…`
-          : `任务已发布！正在召集 **${members.map((m) => m.name).join('、')}**（共 ${members.length} 位成员）查看各自能力画像并商量分工方案（只读安全模式）…`,
+          : `任务已发布！正在召集 **${members.map((m) => m.name).join('、')}**（共 ${members.length} 位成员${
+              workspaceMemories.length > 0 ? `，已注入 ${Math.min(8, workspaceMemories.length)} 条工作区长期记忆` : ''
+            }）查看各自能力画像并商量分工方案（只读安全模式）…`,
       );
 
       // 第 1 轮：群成员依次结合能力与前序同事意见发表分工自荐
@@ -195,6 +221,7 @@ export class RoomOrchestrator {
             members,
             priorProposals: proposals,
             userFeedback,
+            memories: workspaceMemories,
           });
           const res = await this.invokeAgentToChat({
             room,
@@ -291,6 +318,22 @@ export class RoomOrchestrator {
       };
       this.db.saveArtifact(planArtifact);
       this.hub.broadcast({ type: 'artifact:created', artifact: planArtifact });
+
+      // 若该任务群来自配置为「自动执行」的定时例行任务，则在协商完毕后直接自动拍板执行
+      if (autoApprove && !signal.aborted) {
+        const approvedPlan: CollaborationPlan = {
+          ...plan,
+          approved: true,
+          approvedAt: new Date().toISOString(),
+        };
+        room = this.updateRoomStatus(room, {
+          status: 'executing',
+          plan: approvedPlan,
+          currentStepIndex: 0,
+        });
+        this.postSystemMessage(room, '例行任务已配置为「自动执行」，已自动批准方案并按流程开始干活…');
+        await this.runExecutionLoop(room.id, signal);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const nextStatus: RoomStatus = signal.aborted ? 'paused' : 'briefing';
@@ -439,6 +482,7 @@ export class RoomOrchestrator {
           .listMessages(room.id)
           .filter((m) => m.senderType === 'user')
           .slice(-5);
+        const workspaceMemories = this.db.listMemories(room.workspaceDir || '__global__');
 
         const execPrompt = buildStepExecutionPrompt({
           room,
@@ -448,10 +492,11 @@ export class RoomOrchestrator {
           plan: room.plan!,
           priorArtifacts,
           recentUserNotes,
+          memories: workspaceMemories,
         });
 
         const accessMode =
-          role?.writeAccess === 'workspace_write' && room.workspaceDir
+          role?.writeAccess === 'workspace_write' && (room.worktreePath || room.workspaceDir)
             ? 'workspace_write'
             : 'read_only';
 
@@ -540,10 +585,57 @@ export class RoomOrchestrator {
       }
 
       room = this.updateRoomStatus(room, { status: 'completed' });
+
+      // 任务群完结后自动提炼一条跨任务长期记忆沉淀到工作区记忆库
+      const allArtifacts = this.db.listArtifacts(room.id).filter((a) => a.kind !== 'plan');
+      const summaryLines = allArtifacts
+        .slice(-3)
+        .map((a) => `- ${a.title}（${a.authorName}）：${a.content.replace(/\s+/g, ' ').slice(0, 140)}`)
+        .join('\n');
+      const nowIso = new Date().toISOString();
+      const autoMemory: MemoryEntry = {
+        id: `mem_${nanoid(8)}`,
+        workspaceDir: room.workspaceDir || '__global__',
+        category: 'lesson',
+        title: `任务复盘：${room.title}`,
+        content: `协作分工：${room.plan!.summary}\n${summaryLines || '任务已顺利完成。'}`,
+        source: 'auto_room',
+        sourceRoomId: room.id,
+        pinned: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.db.saveMemory(autoMemory);
+      this.hub.broadcast({ type: 'memory:updated', memory: autoMemory });
+
       this.postSystemMessage(
         room,
-        `全部 ${steps.length} 个环节已完成！所有交付物已沉淀在右侧「产物」面板中。你仍可以随时在群里 @任意成员 继续追问或追加新需求。`,
+        `全部 ${steps.length} 个环节已完成！所有交付物已沉淀在右侧「产物」面板，并已自动写入一条**工作区长期记忆**供后续任务群复用。${
+          room.worktreePath
+            ? `（独立分支 \`${room.worktreeBranch}\` 的代码变更可在右侧「Git 变更」面板预览并一键合并回 \`${room.baseBranch}\`）`
+            : ''
+        }`,
       );
+
+      // 任务结束后自动在群聊中推送一张《本次任务 CLI 用量统计卡》
+      const finalUsage = this.db.getRoomUsageSummary(room.id);
+      if (finalUsage.totalCalls > 0) {
+        const usageMsg: ChatMessage = {
+          id: `msg_${nanoid(10)}`,
+          roomId: room.id,
+          senderType: 'system',
+          senderId: 'system',
+          senderName: 'AM 用量统计',
+          roleBadge: `共 ${finalUsage.totalCalls} 次调用`,
+          phase: 'completed',
+          kind: 'usage_card',
+          content: `本次任务共调用 ${finalUsage.totalCalls} 轮 CLI，总计约 ${finalUsage.totalTokens.toLocaleString()} tokens，累计耗时 ${(finalUsage.totalDurationMs / 1000).toFixed(1)}s。`,
+          metadata: { usage: finalUsage },
+          createdAt: new Date().toISOString(),
+        };
+        this.db.saveMessage(usageMsg);
+        this.hub.broadcast({ type: 'message:created', message: usageMsg });
+      }
     } catch (err) {
       const latest = this.db.getRoom(roomId) ?? room;
       const msg = err instanceof Error ? err.message : String(err);

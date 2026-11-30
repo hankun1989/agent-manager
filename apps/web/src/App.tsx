@@ -3,16 +3,25 @@ import type {
   ArtifactItem,
   ChatMessage,
   CollaborationPlan,
+  MemoryEntry,
   Room,
+  RoomGitStatus,
   RoomStatus,
+  RoutineTask,
+  UsageSummary,
 } from '@am/shared';
 import {
+  BarChart3,
+  Brain,
+  CalendarClock,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
   FileText,
   FolderOpen,
+  GitBranch,
+  GitMerge,
   Layers,
   Loader2,
   MessageSquarePlus,
@@ -31,7 +40,10 @@ import remarkGfm from 'remark-gfm';
 import { api, subscribeEvents } from './api';
 import { AgentRegistryModal } from './components/AgentRegistryModal';
 import { CreateRoomModal } from './components/CreateRoomModal';
+import { MemoryModal } from './components/MemoryModal';
 import { PlanApprovalCard } from './components/PlanApprovalCard';
+import { RoutinesModal } from './components/RoutinesModal';
+import { UsageSummaryCard } from './components/UsageSummaryCard';
 
 const STATUS_META: Record<RoomStatus, { label: string; dot: string; badge: string }> = {
   briefing: { label: '筹备中', dot: 'bg-slate-400', badge: 'bg-slate-700/60 text-slate-300' },
@@ -61,17 +73,37 @@ const PHASE_STEPS: Array<{ key: RoomStatus[]; label: string }> = [
   { key: ['executing', 'paused', 'completed'], label: '4.分工交付' },
 ];
 
+const EMPTY_USAGE: UsageSummary = {
+  scope: 'room',
+  totalCalls: 0,
+  totalDurationMs: 0,
+  totalInputTokens: 0,
+  totalOutputTokens: 0,
+  totalCachedInputTokens: 0,
+  totalTokens: 0,
+  byAgent: [],
+};
+
 export function App() {
   const [agents, setAgents] = useState<AgentConfig[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
+  const [memories, setMemories] = useState<MemoryEntry[]>([]);
+  const [routines, setRoutines] = useState<RoutineTask[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
+  const [roomUsage, setRoomUsage] = useState<UsageSummary>(EMPTY_USAGE);
+  const [globalUsage, setGlobalUsage] = useState<UsageSummary>({ ...EMPTY_USAGE, scope: 'global' });
+  const [gitStatus, setGitStatus] = useState<RoomGitStatus | null>(null);
+  const [gitLoading, setGitLoading] = useState(false);
+  const [gitNotice, setGitNotice] = useState<string | null>(null);
   const [defaultWorkspaceDir, setDefaultWorkspaceDir] = useState('');
 
   const [showRegistry, setShowRegistry] = useState(false);
   const [showCreateRoom, setShowCreateRoom] = useState(false);
-  const [rightTab, setRightTab] = useState<'workflow' | 'artifacts'>('workflow');
+  const [showMemories, setShowMemories] = useState(false);
+  const [showRoutines, setShowRoutines] = useState(false);
+  const [rightTab, setRightTab] = useState<'workflow' | 'artifacts' | 'git' | 'usage'>('workflow');
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactItem | null>(null);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
 
@@ -84,14 +116,20 @@ export function App() {
   activeRoomIdRef.current = activeRoomId;
 
   const loadBootstrap = useCallback(async () => {
-    const [healthRes, agentsRes, roomsRes] = await Promise.all([
+    const [healthRes, agentsRes, roomsRes, memRes, rtnRes, usageRes] = await Promise.all([
       api.health(),
       api.listAgents(),
       api.listRooms(),
+      api.listMemories(),
+      api.listRoutines(),
+      api.getGlobalUsage(),
     ]);
     setDefaultWorkspaceDir(healthRes.defaultWorkspaceDir);
     setAgents(agentsRes.agents);
     setRooms(roomsRes.rooms);
+    setMemories(memRes.memories);
+    setRoutines(rtnRes.routines);
+    setGlobalUsage(usageRes.usage);
     if (!activeRoomIdRef.current && roomsRes.rooms.length > 0) {
       setActiveRoomId(roomsRes.rooms[0].id);
     }
@@ -102,10 +140,31 @@ export function App() {
     setAgents(res.agents);
   }, []);
 
+  const refreshMemories = useCallback(async () => {
+    const res = await api.listMemories();
+    setMemories(res.memories);
+  }, []);
+
+  const refreshRoutines = useCallback(async () => {
+    const res = await api.listRoutines();
+    setRoutines(res.routines);
+  }, []);
+
+  const refreshGit = useCallback(async (roomId: string) => {
+    setGitLoading(true);
+    try {
+      const res = await api.getRoomGit(roomId);
+      setGitStatus(res.git);
+    } finally {
+      setGitLoading(false);
+    }
+  }, []);
+
   const loadRoomDetail = useCallback(async (roomId: string) => {
     const detail = await api.getRoomDetail(roomId);
     setMessages(detail.messages);
     setArtifacts(detail.artifacts);
+    setRoomUsage(detail.usage);
     setRooms((prev) => prev.map((r) => (r.id === detail.room.id ? detail.room : r)));
   }, []);
 
@@ -116,12 +175,25 @@ export function App() {
   useEffect(() => {
     if (activeRoomId) {
       setSelectedArtifact(null);
+      setGitNotice(null);
       void loadRoomDetail(activeRoomId);
+      void refreshGit(activeRoomId);
     } else {
       setMessages([]);
       setArtifacts([]);
+      setRoomUsage(EMPTY_USAGE);
+      setGitStatus(null);
     }
-  }, [activeRoomId, loadRoomDetail]);
+  }, [activeRoomId, loadRoomDetail, refreshGit]);
+
+  useEffect(() => {
+    if (activeRoomId && rightTab === 'git') {
+      void refreshGit(activeRoomId);
+    }
+    if (rightTab === 'usage') {
+      void api.getGlobalUsage().then((r) => setGlobalUsage(r.usage));
+    }
+  }, [activeRoomId, rightTab, refreshGit]);
 
   // 订阅 WebSocket 实时事件
   useEffect(() => {
@@ -131,6 +203,9 @@ export function App() {
           const exists = prev.some((r) => r.id === evt.room.id);
           return exists ? prev.map((r) => (r.id === evt.room.id ? evt.room : r)) : [evt.room, ...prev];
         });
+        if (evt.room.id === activeRoomIdRef.current && evt.room.status === 'completed') {
+          void refreshGit(evt.room.id);
+        }
         return;
       }
       if (evt.type === 'room:deleted') {
@@ -151,6 +226,39 @@ export function App() {
       }
       if (evt.type === 'agent:deleted') {
         setAgents((prev) => prev.filter((a) => a.id !== evt.agentId));
+        return;
+      }
+      if (evt.type === 'memory:updated') {
+        setMemories((prev) => {
+          const exists = prev.some((m) => m.id === evt.memory.id);
+          return exists
+            ? prev.map((m) => (m.id === evt.memory.id ? evt.memory : m))
+            : [evt.memory, ...prev];
+        });
+        return;
+      }
+      if (evt.type === 'memory:deleted') {
+        setMemories((prev) => prev.filter((m) => m.id !== evt.memoryId));
+        return;
+      }
+      if (evt.type === 'routine:updated') {
+        setRoutines((prev) => {
+          const exists = prev.some((r) => r.id === evt.routine.id);
+          return exists
+            ? prev.map((r) => (r.id === evt.routine.id ? evt.routine : r))
+            : [evt.routine, ...prev];
+        });
+        return;
+      }
+      if (evt.type === 'routine:deleted') {
+        setRoutines((prev) => prev.filter((r) => r.id !== evt.routineId));
+        return;
+      }
+      if (evt.type === 'usage:updated') {
+        if (evt.roomId === activeRoomIdRef.current) {
+          setRoomUsage(evt.summary);
+        }
+        void api.getGlobalUsage().then((r) => setGlobalUsage(r.usage));
         return;
       }
       if (evt.type === 'message:created') {
@@ -187,7 +295,7 @@ export function App() {
         );
       }
     });
-  }, []);
+  }, [refreshGit]);
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -216,7 +324,7 @@ export function App() {
   };
 
   const handleDeleteRoom = async (roomId: string) => {
-    if (!window.confirm('确认删除这个任务群及其聊天记录吗？')) return;
+    if (!window.confirm('确认删除这个任务群及其聊天记录（若开启了独立 Worktree 也会一并清理）吗？')) return;
     await api.deleteRoom(roomId);
   };
 
@@ -240,6 +348,21 @@ export function App() {
     }
   };
 
+  const handleMergeWorktree = async () => {
+    if (!activeRoom) return;
+    setGitLoading(true);
+    setGitNotice(null);
+    try {
+      const res = await api.mergeRoomGit(activeRoom.id);
+      setGitNotice(res.message);
+      await refreshGit(activeRoom.id);
+    } catch (err) {
+      setGitNotice(`合并失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setGitLoading(false);
+    }
+  };
+
   const handleSend = async (renegotiate = false) => {
     if (!activeRoom || !inputText.trim()) return;
     const text = inputText.trim();
@@ -259,10 +382,14 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#0b0e14] text-slate-100">
-      {/* ==================== 左栏：任务群导航 + 已启用 CLI ==================== */}
+      {/* ==================== 左栏：任务群导航 + 记忆 / 定时 / CLI ==================== */}
       <aside className="flex w-64 shrink-0 flex-col border-r border-slate-800/80 bg-[#0d1018]">
-        {/* Brand */}
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5">
+        {/* Brand（macOS Electron 桌面端自动留出交通灯拖拽区） */}
+        <div
+          className={`flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5 ${
+            window.amDesktop?.platform === 'darwin' ? 'pt-8' : ''
+          }`}
+        >
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-xs font-black tracking-tight text-white shadow-lg shadow-indigo-500/25">
               AM
@@ -274,8 +401,8 @@ export function App() {
           </div>
         </div>
 
-        {/* 主操作按钮 */}
-        <div className="space-y-2 p-3">
+        {/* 主操作按钮组 */}
+        <div className="space-y-1.5 p-3">
           <button
             onClick={() => setShowCreateRoom(true)}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-semibold text-white shadow-lg shadow-indigo-600/20 transition hover:bg-indigo-500"
@@ -283,6 +410,7 @@ export function App() {
             <MessageSquarePlus className="h-4 w-4" />
             新建任务工作群
           </button>
+
           <button
             onClick={() => setShowRegistry(true)}
             className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-[#141926] px-3 py-2 text-xs text-slate-300 transition hover:border-slate-700 hover:text-white"
@@ -295,6 +423,31 @@ export function App() {
               {enabledAgents.length} 启用
             </span>
           </button>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              onClick={() => setShowMemories(true)}
+              className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#141926] px-2.5 py-2 text-[11px] text-slate-300 transition hover:border-slate-700 hover:text-white"
+            >
+              <span className="flex items-center gap-1.5">
+                <Brain className="h-3.5 w-3.5 text-violet-400" />
+                记忆库
+              </span>
+              <span className="text-[10px] text-slate-400">{memories.length}</span>
+            </button>
+            <button
+              onClick={() => setShowRoutines(true)}
+              className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#141926] px-2.5 py-2 text-[11px] text-slate-300 transition hover:border-slate-700 hover:text-white"
+            >
+              <span className="flex items-center gap-1.5">
+                <CalendarClock className="h-3.5 w-3.5 text-emerald-400" />
+                例行任务
+              </span>
+              <span className="text-[10px] text-slate-400">
+                {routines.filter((r) => r.enabled).length}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* 任务群列表 */}
@@ -328,6 +481,11 @@ export function App() {
                       <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-400">
                         <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
                         <span>{st.label}</span>
+                        {room.worktreeBranch && (
+                          <span className="rounded bg-emerald-500/15 px-1 text-[9px] text-emerald-300">
+                            WT
+                          </span>
+                        )}
                         <span>·</span>
                         <span>{room.memberIds.length} 成员</span>
                       </div>
@@ -389,9 +547,9 @@ export function App() {
             <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-400">
               把电脑里已装的 Codex、Antigravity、Muse、Grok 或任意自定义 CLI 拉进同一个项目工作群：
               <br />
-              发需求 → 它们按能力自荐协商分工 → 你拍板确认 → 分流程协同干活。
+              自动注入长期记忆 → 协商分工 → 你拍板确认 → 隔离分支交付 & 统计用量。
             </p>
-            <div className="mt-6 flex gap-3">
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
               <button
                 onClick={() => setShowCreateRoom(true)}
                 className="flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-500"
@@ -402,7 +560,7 @@ export function App() {
                 onClick={() => setShowRegistry(true)}
                 className="flex items-center gap-2 rounded-xl border border-slate-700 bg-[#141926] px-4 py-2.5 text-sm text-slate-200 hover:bg-slate-800"
               >
-                <Settings2 className="h-4 w-4" /> 配置本机 CLI ({enabledAgents.length})
+                <Settings2 className="h-4 w-4" /> 管理本机 CLI ({enabledAgents.length})
               </button>
             </div>
           </div>
@@ -411,7 +569,7 @@ export function App() {
             {/* 顶部群 Header + 4阶段进度条 */}
             <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-[#0f131d]/90 px-5 py-3">
               <div className="min-w-0">
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
                   <h2 className="truncate text-sm font-semibold text-white">{activeRoom.title}</h2>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
@@ -420,17 +578,24 @@ export function App() {
                   >
                     {STATUS_META[activeRoom.status].label}
                   </span>
+                  {activeRoom.worktreeBranch && (
+                    <span className="flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                      <GitBranch className="h-3 w-3" />
+                      {activeRoom.worktreeBranch}
+                    </span>
+                  )}
                 </div>
                 {activeRoom.workspaceDir && (
                   <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
                     <FolderOpen className="h-3 w-3" />
-                    <span className="truncate font-mono">{activeRoom.workspaceDir}</span>
+                    <span className="truncate font-mono">
+                      {activeRoom.worktreePath || activeRoom.workspaceDir}
+                    </span>
                   </div>
                 )}
               </div>
 
               <div className="flex items-center gap-2">
-                {/* 4阶段小胶囊 */}
                 <div className="hidden items-center gap-1 rounded-xl border border-slate-800 bg-[#0b0e14] px-2 py-1 text-[11px] xl:flex">
                   {PHASE_STEPS.map((p) => {
                     const active = p.key.includes(activeRoom.status);
@@ -501,7 +666,19 @@ export function App() {
                     );
                   }
 
-                  // 2. 系统状态与步骤启动横幅
+                  // 2. 任务完结自动播报的 CLI 用量统计卡
+                  if (msg.kind === 'usage_card' && msg.metadata?.usage) {
+                    return (
+                      <UsageSummaryCard
+                        key={msg.id}
+                        usage={msg.metadata.usage as UsageSummary}
+                        agentById={agentById}
+                        title="任务完结 · 各 CLI 用量统计报告"
+                      />
+                    );
+                  }
+
+                  // 3. 系统状态与步骤启动横幅
                   if (msg.senderType === 'system') {
                     const isErr = msg.kind === 'error';
                     const isStepStart = msg.kind === 'step_start';
@@ -523,13 +700,13 @@ export function App() {
                     );
                   }
 
-                  // 3. 用户发言
+                  // 4. 用户发言
                   if (msg.senderType === 'user') {
                     return (
                       <div key={msg.id} className="flex justify-end">
                         <div className="max-w-[82%] rounded-2xl rounded-tr-sm border border-indigo-500/30 bg-indigo-600/20 px-4 py-3 text-sm text-slate-100">
                           <div className="mb-1 flex items-center justify-end gap-2 text-[11px] text-indigo-300">
-                            <span className="font-semibold">你</span>
+                            <span className="font-semibold">{msg.senderName}</span>
                           </div>
                           <div className="am-markdown">
                             <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
@@ -539,7 +716,7 @@ export function App() {
                     );
                   }
 
-                  // 4. Agent 发言（含角色徽章 + 可折叠思考与工具轨迹）
+                  // 5. Agent 发言
                   const agent = agentById.get(msg.senderId);
                   const isThinkingOpen = Boolean(expandedThinking[msg.id]);
                   const isStreamingEmpty =
@@ -618,7 +795,6 @@ export function App() {
             {/* 底部群聊输入框 */}
             <div className="border-t border-slate-800/80 bg-[#0e121b] px-5 py-3">
               <div className="mx-auto max-w-4xl">
-                {/* 快捷 @提及 成员栏 */}
                 <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
                   <span>定向提问：</span>
                   {activeMembers.map((m) => (
@@ -669,37 +845,56 @@ export function App() {
         )}
       </main>
 
-      {/* ==================== 右栏：动态角色看板 & 产物库 ==================== */}
-      <aside className="hidden w-80 shrink-0 flex-col border-l border-slate-800/80 bg-[#0d1018] lg:flex">
-        <div className="flex border-b border-slate-800/80 p-2">
+      {/* ==================== 右栏：流程 / 产物 / Git Diff / CLI 用量 ==================== */}
+      <aside className="hidden w-84 shrink-0 flex-col border-l border-slate-800/80 bg-[#0d1018] lg:flex">
+        <div className="grid grid-cols-4 gap-1 border-b border-slate-800/80 p-2 text-[11px]">
           <button
             onClick={() => setRightTab('workflow')}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition ${
+            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 font-medium transition ${
               rightTab === 'workflow'
                 ? 'bg-indigo-500/20 text-indigo-300'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Layers className="h-3.5 w-3.5" /> 角色与流程
+            <Layers className="h-3 w-3" /> 流程
           </button>
           <button
             onClick={() => setRightTab('artifacts')}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition ${
+            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 font-medium transition ${
               rightTab === 'artifacts'
                 ? 'bg-indigo-500/20 text-indigo-300'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <FileText className="h-3.5 w-3.5" /> 产物 ({artifacts.length})
+            <FileText className="h-3 w-3" /> 产物({artifacts.length})
+          </button>
+          <button
+            onClick={() => setRightTab('git')}
+            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 font-medium transition ${
+              rightTab === 'git'
+                ? 'bg-indigo-500/20 text-indigo-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <GitBranch className="h-3 w-3" /> Git
+          </button>
+          <button
+            onClick={() => setRightTab('usage')}
+            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 font-medium transition ${
+              rightTab === 'usage'
+                ? 'bg-indigo-500/20 text-indigo-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <BarChart3 className="h-3 w-3" /> 用量
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-3.5">
-          {!activeRoom ? (
+          {!activeRoom && rightTab !== 'usage' ? (
             <div className="py-12 text-center text-xs text-slate-500">选择或新建任务群查看协作进度</div>
-          ) : rightTab === 'workflow' ? (
+          ) : rightTab === 'workflow' && activeRoom ? (
             <div className="space-y-5">
-              {/* 本群成员与动态角色 */}
               <div>
                 <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
                   <Users className="h-3.5 w-3.5" /> 本任务群成员 ({activeMembers.length})
@@ -733,7 +928,6 @@ export function App() {
                 </div>
               </div>
 
-              {/* 执行流水线 */}
               <div>
                 <div className="mb-2 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
                   执行流程进度
@@ -786,61 +980,179 @@ export function App() {
                 )}
               </div>
             </div>
-          ) : selectedArtifact ? (
-            <div className="space-y-3">
+          ) : rightTab === 'artifacts' ? (
+            selectedArtifact ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <button
+                    onClick={() => setSelectedArtifact(null)}
+                    className="text-xs text-indigo-400 hover:text-indigo-300"
+                  >
+                    ← 返回产物列表
+                  </button>
+                  <button
+                    onClick={() => void copyText(selectedArtifact.id, selectedArtifact.content)}
+                    className="flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                  >
+                    <Copy className="h-3 w-3" />
+                    {copiedId === selectedArtifact.id ? '已复制' : '复制全文'}
+                  </button>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-[#131826] p-3">
+                  <div className="text-xs font-semibold text-white">{selectedArtifact.title}</div>
+                  <div className="mt-0.5 text-[10px] text-slate-400">
+                    作者：{selectedArtifact.authorName}
+                  </div>
+                  <div className="am-markdown mt-3 border-t border-slate-800 pt-3 text-xs">
+                    <Markdown remarkPlugins={[remarkGfm]}>{selectedArtifact.content}</Markdown>
+                  </div>
+                </div>
+              </div>
+            ) : artifacts.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-500">
+                分工方案与各步骤交付物会自动沉淀在这里
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {artifacts.map((a) => (
+                  <button
+                    key={a.id}
+                    onClick={() => setSelectedArtifact(a)}
+                    className="w-full rounded-xl border border-slate-800 bg-[#131826] p-3 text-left transition hover:border-indigo-500/40"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="truncate text-xs font-medium text-white">{a.title}</span>
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-400">
+                        {a.kind}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-400">作者：{a.authorName}</div>
+                    <p className="mt-1 line-clamp-2 text-[11px] text-slate-500">{a.content}</p>
+                  </button>
+                ))}
+              </div>
+            )
+          ) : rightTab === 'git' && activeRoom ? (
+            <div className="space-y-3 text-xs">
               <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-300">Git 工作区与 Diff</span>
                 <button
-                  onClick={() => setSelectedArtifact(null)}
-                  className="text-xs text-indigo-400 hover:text-indigo-300"
+                  onClick={() => void refreshGit(activeRoom.id)}
+                  disabled={gitLoading}
+                  className="flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
                 >
-                  ← 返回产物列表
-                </button>
-                <button
-                  onClick={() => void copyText(selectedArtifact.id, selectedArtifact.content)}
-                  className="flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
-                >
-                  <Copy className="h-3 w-3" />
-                  {copiedId === selectedArtifact.id ? '已复制' : '复制全文'}
+                  <RefreshCw className={`h-3 w-3 ${gitLoading ? 'animate-spin' : ''}`} /> 刷新
                 </button>
               </div>
-              <div className="rounded-xl border border-slate-800 bg-[#131826] p-3">
-                <div className="text-xs font-semibold text-white">{selectedArtifact.title}</div>
-                <div className="mt-0.5 text-[10px] text-slate-400">
-                  作者：{selectedArtifact.authorName}
+
+              {gitNotice && (
+                <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-[11px] text-indigo-200">
+                  {gitNotice}
                 </div>
-                <div className="am-markdown mt-3 border-t border-slate-800 pt-3 text-xs">
-                  <Markdown remarkPlugins={[remarkGfm]}>{selectedArtifact.content}</Markdown>
+              )}
+
+              {!gitStatus || !gitStatus.isGitRepo ? (
+                <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-slate-500">
+                  当前任务群未绑定 Git 仓库目录
                 </div>
-              </div>
-            </div>
-          ) : artifacts.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-500">
-              分工方案与各步骤交付物会自动沉淀在这里
+              ) : (
+                <>
+                  <div className="rounded-xl border border-slate-800 bg-[#131826] p-3 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">当前分支</span>
+                      <span className="font-mono font-medium text-emerald-300">{gitStatus.branch}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">隔离模式</span>
+                      <span className="text-slate-200">
+                        {gitStatus.usingWorktree ? `独立 Worktree (基于 ${gitStatus.baseBranch})` : '直连原工作区'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">变更文件 / 领先提交</span>
+                      <span className="font-mono text-slate-200">
+                        {gitStatus.changedFiles.length} 个 / {gitStatus.aheadCommits} commits
+                      </span>
+                    </div>
+
+                    {gitStatus.usingWorktree && (
+                      <button
+                        disabled={gitLoading}
+                        onClick={() => void handleMergeWorktree()}
+                        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        <GitMerge className="h-3.5 w-3.5" />
+                        一键提交并合并回 {gitStatus.baseBranch}
+                      </button>
+                    )}
+                  </div>
+
+                  {gitStatus.changedFiles.length > 0 && (
+                    <div className="rounded-xl border border-slate-800 bg-[#131826] p-3">
+                      <div className="mb-1.5 text-[11px] font-medium text-slate-400">变更文件列表</div>
+                      <div className="space-y-1 font-mono text-[11px]">
+                        {gitStatus.changedFiles.map((f) => (
+                          <div key={`${f.status}-${f.path}`} className="flex items-center gap-2 truncate">
+                            <span className="w-5 shrink-0 text-amber-400">{f.status}</span>
+                            <span className="truncate text-slate-200">{f.path}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {gitStatus.diffText ? (
+                    <div className="rounded-xl border border-slate-800 bg-[#090c12] p-2.5">
+                      <div className="mb-1.5 text-[10px] font-medium text-slate-400">Diff 预览</div>
+                      <pre className="max-h-96 overflow-auto font-mono text-[10px] leading-relaxed">
+                        {gitStatus.diffText.split('\n').map((line, i) => (
+                          <div
+                            key={i}
+                            className={
+                              line.startsWith('+') && !line.startsWith('+++')
+                                ? 'bg-emerald-500/10 text-emerald-300'
+                                : line.startsWith('-') && !line.startsWith('---')
+                                  ? 'bg-rose-500/10 text-rose-300'
+                                  : line.startsWith('@@')
+                                    ? 'text-sky-400'
+                                    : 'text-slate-400'
+                            }
+                          >
+                            {line}
+                          </div>
+                        ))}
+                      </pre>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-slate-500">
+                      工作区目前干净，尚无代码 Diff
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           ) : (
-            <div className="space-y-2">
-              {artifacts.map((a) => (
-                <button
-                  key={a.id}
-                  onClick={() => setSelectedArtifact(a)}
-                  className="w-full rounded-xl border border-slate-800 bg-[#131826] p-3 text-left transition hover:border-indigo-500/40"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="truncate text-xs font-medium text-white">{a.title}</span>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-400">
-                      {a.kind}
-                    </span>
-                  </div>
-                  <div className="mt-1 text-[11px] text-slate-400">作者：{a.authorName}</div>
-                  <p className="mt-1 line-clamp-2 text-[11px] text-slate-500">{a.content}</p>
-                </button>
-              ))}
+            <div className="space-y-4">
+              {activeRoom && (
+                <UsageSummaryCard
+                  usage={roomUsage}
+                  agentById={agentById}
+                  compact
+                  title="当前任务群实时用量"
+                />
+              )}
+              <UsageSummaryCard
+                usage={globalUsage}
+                agentById={agentById}
+                compact
+                title="本机所有任务累计 CLI 用量"
+              />
             </div>
           )}
         </div>
       </aside>
 
-      {/* 弹窗 */}
+      {/* 弹窗组 */}
       {showRegistry && (
         <AgentRegistryModal
           agents={agents}
@@ -854,6 +1166,24 @@ export function App() {
           defaultWorkspaceDir={defaultWorkspaceDir}
           onClose={() => setShowCreateRoom(false)}
           onCreate={handleCreateRoom}
+        />
+      )}
+      {showMemories && (
+        <MemoryModal
+          memories={memories}
+          defaultWorkspaceDir={activeRoom?.workspaceDir || defaultWorkspaceDir}
+          onClose={() => setShowMemories(false)}
+          onRefresh={refreshMemories}
+        />
+      )}
+      {showRoutines && (
+        <RoutinesModal
+          routines={routines}
+          agents={agents}
+          defaultWorkspaceDir={activeRoom?.workspaceDir || defaultWorkspaceDir}
+          onClose={() => setShowRoutines(false)}
+          onRefresh={refreshRoutines}
+          onOpenRoom={(roomId) => setActiveRoomId(roomId)}
         />
       )}
     </div>

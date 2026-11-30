@@ -1,0 +1,15 @@
+{
+  "name": "@am/desktop",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/main.mjs",
+  "description": "Agent Manager (AM) Electron 桌面端外壳（复用 @am/server 与 @am/web）",
+  "scripts": {
+    "start": "electron .",
+    "dev": "AM_DESKTOP_URL=http://127.0.0.1:5173 electron ."
+  },
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

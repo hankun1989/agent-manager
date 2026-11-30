@@ -41,3 +41,19 @@ test('parseMuseJsonlLine extracts delta and tool calls', () => {
   const tool = parseMuseJsonlLine(JSON.stringify({ type: 'tool_call', name: 'read_file' }));
   assert.equal(tool.thinkingDelta, '[调用工具] read_file\n');
 });
+
+test('parseCodexJsonlLine extracts exact token usage from turn.completed', () => {
+  const res = parseCodexJsonlLine(
+    JSON.stringify({
+      type: 'turn.completed',
+      usage: { input_tokens: 1200, cached_input_tokens: 400, output_tokens: 350 },
+    }),
+  );
+  assert.equal(res.recognized, true);
+  assert.deepEqual(res.usage, {
+    inputTokens: 1200,
+    cachedInputTokens: 400,
+    outputTokens: 350,
+    exact: true,
+  });
+});

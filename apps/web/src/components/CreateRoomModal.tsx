@@ -1,5 +1,5 @@
 import type { AgentConfig, CreateRoomInput } from '@am/shared';
-import { FolderOpen, Rocket, Users, X } from 'lucide-react';
+import { FolderOpen, GitBranch, Rocket, Users, X } from 'lucide-react';
 import { useState } from 'react';
 
 interface Props {
@@ -15,12 +15,18 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
   const [title, setTitle] = useState('');
   const [objective, setObjective] = useState('');
   const [workspaceDir, setWorkspaceDir] = useState(defaultWorkspaceDir);
+  const [useWorktree, setUseWorktree] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     visibleAgents.slice(0, Math.min(3, visibleAgents.length)).map((a) => a.id),
   );
   const [facilitatorId, setFacilitatorId] = useState<string>(visibleAgents[0]?.id ?? '');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  const handlePickDir = async () => {
+    const picked = await window.amDesktop?.pickDirectory();
+    if (picked) setWorkspaceDir(picked);
+  };
 
   const toggleMember = (id: string) => {
     setSelectedIds((prev) => {
@@ -48,6 +54,7 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
         title: title.trim(),
         objective: objective.trim(),
         workspaceDir: workspaceDir.trim(),
+        useWorktree: useWorktree && Boolean(workspaceDir.trim()),
         memberIds: selectedIds,
         facilitatorId: facilitatorId || selectedIds[0],
         autoStartNegotiation: true,
@@ -104,18 +111,42 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
             />
           </label>
 
-          <label className="block space-y-1.5 text-xs">
+          <div className="space-y-2 text-xs">
             <span className="flex items-center gap-1.5 font-medium text-slate-300">
               <FolderOpen className="h-3.5 w-3.5 text-slate-400" />
               绑定本地工作目录（可选，留空则为纯方案/文档协作模式）
             </span>
-            <input
-              value={workspaceDir}
-              onChange={(e) => setWorkspaceDir(e.target.value)}
-              placeholder="/path/to/your/project"
-              className="w-full rounded-xl border border-slate-700 bg-[#0d111a] px-3.5 py-2 font-mono text-xs text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
-            />
-          </label>
+            <div className="flex gap-2">
+              <input
+                value={workspaceDir}
+                onChange={(e) => setWorkspaceDir(e.target.value)}
+                placeholder="/path/to/your/project"
+                className="flex-1 rounded-xl border border-slate-700 bg-[#0d111a] px-3.5 py-2 font-mono text-xs text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+              />
+              {window.amDesktop?.isElectron && (
+                <button
+                  type="button"
+                  onClick={() => void handlePickDir()}
+                  className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-slate-200 hover:bg-slate-700"
+                >
+                  选择目录
+                </button>
+              )}
+            </div>
+            {workspaceDir.trim() && (
+              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-800 bg-[#0d111a]/80 px-3 py-2 text-[11px] text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={useWorktree}
+                  onChange={(e) => setUseWorktree(e.target.checked)}
+                />
+                <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
+                <span>
+                  开启独立 <strong>Git Worktree 隔离</strong>（自动切出隔离分支干活，完结后可在右侧 Diff 预览并一键合并回主分支）
+                </span>
+              </label>
+            )}
+          </div>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">

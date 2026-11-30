@@ -130,6 +130,42 @@ test('Agent Manager 完整生命周期：自定义 CLI 增删改隐藏 + 4 阶�
     const artifacts = db.listArtifacts(roomId);
     // 1份方案 + 2份步骤交付 + 1份自动审查报告 = 4份产物
     assert.equal(artifacts.length, 4);
+
+    // 验证任务结束后自动沉淀了跨任务长期记忆
+    const memories = db.listMemories();
+    assert.ok(memories.some((m) => m.source === 'auto_room' && m.sourceRoomId === roomId));
+
+    // 验证单任务与全局 CLI 用量统计 + 群内自动播报用量统计卡
+    const usageRes = await app.inject({ method: 'GET', url: `/api/rooms/${roomId}/usage` });
+    assert.equal(usageRes.statusCode, 200);
+    const roomUsage = usageRes.json().usage;
+    assert.ok(roomUsage.totalCalls >= 5);
+    assert.ok(roomUsage.totalTokens > 0);
+    assert.equal(roomUsage.byAgent.length, 2);
+
+    const msgs = db.listMessages(roomId);
+    assert.ok(msgs.some((m) => m.kind === 'usage_card'));
+
+    // 验证定时例行任务创建与一键立即试跑（auto_execute）
+    const rtnRes = await app.inject({
+      method: 'POST',
+      url: '/api/routines',
+      payload: {
+        name: '每日代码巡检',
+        objective: '巡检昨日变更并给出风险报告',
+        memberIds: [a1.id, a2.id],
+        scheduleKind: 'daily_time',
+        scheduleValue: '09:00',
+        approvalPolicy: 'auto_execute',
+      },
+    });
+    assert.equal(rtnRes.statusCode, 201);
+    const routineId = rtnRes.json().routine.id as string;
+
+    const triggerRes = await app.inject({ method: 'POST', url: `/api/routines/${routineId}/run` });
+    assert.equal(triggerRes.statusCode, 200);
+    const routineRoomId = triggerRes.json().room.id as string;
+    await waitForRoomStatus(async () => db.getRoom(routineRoomId)!.status, 'completed');
   } finally {
     await app.close();
     db.close();

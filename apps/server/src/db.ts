@@ -4,11 +4,16 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   AgentConfig,
+  AgentUsageAggregate,
   ArtifactItem,
   ChatMessage,
   CollaborationPlan,
+  MemoryEntry,
   Room,
   RoomStatus,
+  RoutineTask,
+  UsageRecord,
+  UsageSummary,
 } from '@am/shared';
 
 /** 本地 SQLite 持久化层（基于 Node 内置 node:sqlite，零原生编译依赖） */
@@ -23,6 +28,13 @@ export class AmDatabase {
     this.db = new DatabaseSync(dbPath);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     this.migrate();
+  }
+
+  private ensureColumn(table: string, column: string, definition: string) {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
   }
 
   private migrate() {
@@ -58,6 +70,11 @@ export class AmDatabase {
         title TEXT NOT NULL,
         objective TEXT NOT NULL,
         workspace_dir TEXT NOT NULL,
+        use_worktree INTEGER NOT NULL DEFAULT 0,
+        worktree_path TEXT,
+        worktree_branch TEXT,
+        base_branch TEXT,
+        routine_id TEXT,
         status TEXT NOT NULL,
         member_ids_json TEXT NOT NULL,
         facilitator_id TEXT,
@@ -96,9 +113,66 @@ export class AmDatabase {
         FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS memories (
+        id TEXT PRIMARY KEY,
+        workspace_dir TEXT NOT NULL,
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'manual',
+        source_room_id TEXT,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS routines (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        objective TEXT NOT NULL,
+        workspace_dir TEXT NOT NULL,
+        use_worktree INTEGER NOT NULL DEFAULT 0,
+        member_ids_json TEXT NOT NULL,
+        schedule_kind TEXT NOT NULL,
+        schedule_value TEXT NOT NULL,
+        approval_policy TEXT NOT NULL DEFAULT 'wait_approval',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_run_at TEXT,
+        last_room_id TEXT,
+        next_run_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS usage_records (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        agent_name TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        input_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+        exact INTEGER NOT NULL DEFAULT 0,
+        prompt_chars INTEGER NOT NULL DEFAULT 0,
+        output_chars INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+      );
+
       CREATE INDEX IF NOT EXISTS idx_messages_room ON messages(room_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_artifacts_room ON artifacts(room_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_memories_ws ON memories(workspace_dir, pinned DESC, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_usage_room ON usage_records(room_id, created_at);
     `);
+
+    // 兼容旧版库文件的平滑增量迁移
+    this.ensureColumn('rooms', 'use_worktree', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('rooms', 'worktree_path', 'TEXT');
+    this.ensureColumn('rooms', 'worktree_branch', 'TEXT');
+    this.ensureColumn('rooms', 'base_branch', 'TEXT');
+    this.ensureColumn('rooms', 'routine_id', 'TEXT');
   }
 
   close() {
@@ -229,6 +303,11 @@ export class AmDatabase {
       title: String(row.title),
       objective: String(row.objective),
       workspaceDir: String(row.workspace_dir),
+      useWorktree: Boolean(row.use_worktree),
+      worktreePath: row.worktree_path ? String(row.worktree_path) : undefined,
+      worktreeBranch: row.worktree_branch ? String(row.worktree_branch) : undefined,
+      baseBranch: row.base_branch ? String(row.base_branch) : undefined,
+      routineId: row.routine_id ? String(row.routine_id) : undefined,
       status: row.status as RoomStatus,
       memberIds: JSON.parse(String(row.member_ids_json)) as string[],
       facilitatorId: row.facilitator_id ? String(row.facilitator_id) : undefined,
@@ -257,13 +336,19 @@ export class AmDatabase {
     this.db
       .prepare(
         `INSERT INTO rooms (
-          id, title, objective, workspace_dir, status, member_ids_json,
+          id, title, objective, workspace_dir, use_worktree, worktree_path, worktree_branch,
+          base_branch, routine_id, status, member_ids_json,
           facilitator_id, current_step_index, plan_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title=excluded.title,
           objective=excluded.objective,
           workspace_dir=excluded.workspace_dir,
+          use_worktree=excluded.use_worktree,
+          worktree_path=excluded.worktree_path,
+          worktree_branch=excluded.worktree_branch,
+          base_branch=excluded.base_branch,
+          routine_id=excluded.routine_id,
           status=excluded.status,
           member_ids_json=excluded.member_ids_json,
           facilitator_id=excluded.facilitator_id,
@@ -276,6 +361,11 @@ export class AmDatabase {
         room.title,
         room.objective,
         room.workspaceDir,
+        room.useWorktree ? 1 : 0,
+        room.worktreePath ?? null,
+        room.worktreeBranch ?? null,
+        room.baseBranch ?? null,
+        room.routineId ?? null,
         room.status,
         JSON.stringify(room.memberIds),
         room.facilitatorId ?? null,
@@ -393,5 +483,277 @@ export class AmDatabase {
         art.createdAt,
       );
     return art;
+  }
+
+  // ==================== Long-Term Memories（跨任务长期记忆） ====================
+
+  private mapMemoryRow(row: Record<string, unknown>): MemoryEntry {
+    return {
+      id: String(row.id),
+      workspaceDir: String(row.workspace_dir),
+      category: row.category as MemoryEntry['category'],
+      title: String(row.title),
+      content: String(row.content),
+      source: row.source as MemoryEntry['source'],
+      sourceRoomId: row.source_room_id ? String(row.source_room_id) : undefined,
+      pinned: Boolean(row.pinned),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  listMemories(workspaceDir?: string): MemoryEntry[] {
+    if (workspaceDir) {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM memories
+           WHERE workspace_dir = ? OR workspace_dir = '__global__'
+           ORDER BY pinned DESC, updated_at DESC`,
+        )
+        .all(workspaceDir) as Record<string, unknown>[];
+      return rows.map((r) => this.mapMemoryRow(r));
+    }
+    const rows = this.db
+      .prepare('SELECT * FROM memories ORDER BY pinned DESC, updated_at DESC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.mapMemoryRow(r));
+  }
+
+  getMemory(id: string): MemoryEntry | undefined {
+    const row = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapMemoryRow(row) : undefined;
+  }
+
+  saveMemory(mem: MemoryEntry): MemoryEntry {
+    this.db
+      .prepare(
+        `INSERT INTO memories (
+          id, workspace_dir, category, title, content, source, source_room_id, pinned, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          workspace_dir=excluded.workspace_dir,
+          category=excluded.category,
+          title=excluded.title,
+          content=excluded.content,
+          pinned=excluded.pinned,
+          updated_at=excluded.updated_at`,
+      )
+      .run(
+        mem.id,
+        mem.workspaceDir,
+        mem.category,
+        mem.title,
+        mem.content,
+        mem.source,
+        mem.sourceRoomId ?? null,
+        mem.pinned ? 1 : 0,
+        mem.createdAt,
+        mem.updatedAt,
+      );
+    return mem;
+  }
+
+  deleteMemory(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM memories WHERE id = ?').run(id);
+    return res.changes > 0;
+  }
+
+  // ==================== Routines（定时例行任务） ====================
+
+  private mapRoutineRow(row: Record<string, unknown>): RoutineTask {
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      objective: String(row.objective),
+      workspaceDir: String(row.workspace_dir),
+      useWorktree: Boolean(row.use_worktree),
+      memberIds: JSON.parse(String(row.member_ids_json)) as string[],
+      scheduleKind: row.schedule_kind as RoutineTask['scheduleKind'],
+      scheduleValue: String(row.schedule_value),
+      approvalPolicy: row.approval_policy as RoutineTask['approvalPolicy'],
+      enabled: Boolean(row.enabled),
+      lastRunAt: row.last_run_at ? String(row.last_run_at) : undefined,
+      lastRoomId: row.last_room_id ? String(row.last_room_id) : undefined,
+      nextRunAt: row.next_run_at ? String(row.next_run_at) : undefined,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  listRoutines(): RoutineTask[] {
+    const rows = this.db
+      .prepare('SELECT * FROM routines ORDER BY enabled DESC, created_at DESC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.mapRoutineRow(r));
+  }
+
+  getRoutine(id: string): RoutineTask | undefined {
+    const row = this.db.prepare('SELECT * FROM routines WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapRoutineRow(row) : undefined;
+  }
+
+  saveRoutine(routine: RoutineTask): RoutineTask {
+    this.db
+      .prepare(
+        `INSERT INTO routines (
+          id, name, objective, workspace_dir, use_worktree, member_ids_json,
+          schedule_kind, schedule_value, approval_policy, enabled,
+          last_run_at, last_room_id, next_run_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name=excluded.name,
+          objective=excluded.objective,
+          workspace_dir=excluded.workspace_dir,
+          use_worktree=excluded.use_worktree,
+          member_ids_json=excluded.member_ids_json,
+          schedule_kind=excluded.schedule_kind,
+          schedule_value=excluded.schedule_value,
+          approval_policy=excluded.approval_policy,
+          enabled=excluded.enabled,
+          last_run_at=excluded.last_run_at,
+          last_room_id=excluded.last_room_id,
+          next_run_at=excluded.next_run_at,
+          updated_at=excluded.updated_at`,
+      )
+      .run(
+        routine.id,
+        routine.name,
+        routine.objective,
+        routine.workspaceDir,
+        routine.useWorktree ? 1 : 0,
+        JSON.stringify(routine.memberIds),
+        routine.scheduleKind,
+        routine.scheduleValue,
+        routine.approvalPolicy,
+        routine.enabled ? 1 : 0,
+        routine.lastRunAt ?? null,
+        routine.lastRoomId ?? null,
+        routine.nextRunAt ?? null,
+        routine.createdAt,
+        routine.updatedAt,
+      );
+    return routine;
+  }
+
+  deleteRoutine(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM routines WHERE id = ?').run(id);
+    return res.changes > 0;
+  }
+
+  // ==================== CLI Usage Records（每次调用与单任务/全局用量统计） ====================
+
+  saveUsageRecord(rec: UsageRecord): UsageRecord {
+    this.db
+      .prepare(
+        `INSERT INTO usage_records (
+          id, room_id, agent_id, agent_name, phase, duration_ms,
+          input_tokens, output_tokens, cached_input_tokens, exact,
+          prompt_chars, output_chars, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        rec.id,
+        rec.roomId,
+        rec.agentId,
+        rec.agentName,
+        rec.phase,
+        rec.durationMs,
+        rec.inputTokens,
+        rec.outputTokens,
+        rec.cachedInputTokens,
+        rec.exact ? 1 : 0,
+        rec.promptChars,
+        rec.outputChars,
+        rec.createdAt,
+      );
+    return rec;
+  }
+
+  private aggregateUsageRows(
+    rows: Record<string, unknown>[],
+    scope: 'room' | 'global',
+    roomId?: string,
+  ): UsageSummary {
+    const byMap = new Map<string, AgentUsageAggregate>();
+    let totalCalls = 0;
+    let totalDurationMs = 0;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let totalCachedInputTokens = 0;
+
+    for (const r of rows) {
+      const agentId = String(r.agent_id);
+      const agentName = String(r.agent_name);
+      const durationMs = Number(r.duration_ms ?? 0);
+      const inputTokens = Number(r.input_tokens ?? 0);
+      const outputTokens = Number(r.output_tokens ?? 0);
+      const cachedInputTokens = Number(r.cached_input_tokens ?? 0);
+      const exact = Boolean(r.exact);
+      const promptChars = Number(r.prompt_chars ?? 0);
+      const outputChars = Number(r.output_chars ?? 0);
+
+      totalCalls += 1;
+      totalDurationMs += durationMs;
+      totalInputTokens += inputTokens;
+      totalOutputTokens += outputTokens;
+      totalCachedInputTokens += cachedInputTokens;
+
+      const cur = byMap.get(agentId) ?? {
+        agentId,
+        agentName,
+        calls: 0,
+        durationMs: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        totalTokens: 0,
+        hasExactTokens: false,
+        allExactTokens: true,
+        promptChars: 0,
+        outputChars: 0,
+      };
+      cur.calls += 1;
+      cur.durationMs += durationMs;
+      cur.inputTokens += inputTokens;
+      cur.outputTokens += outputTokens;
+      cur.cachedInputTokens += cachedInputTokens;
+      cur.totalTokens = cur.inputTokens + cur.outputTokens;
+      cur.hasExactTokens = cur.hasExactTokens || exact;
+      cur.allExactTokens = cur.allExactTokens && exact;
+      cur.promptChars += promptChars;
+      cur.outputChars += outputChars;
+      byMap.set(agentId, cur);
+    }
+
+    const byAgent = Array.from(byMap.values()).sort((a, b) => b.totalTokens - a.totalTokens);
+    return {
+      scope,
+      roomId,
+      totalCalls,
+      totalDurationMs,
+      totalInputTokens,
+      totalOutputTokens,
+      totalCachedInputTokens,
+      totalTokens: totalInputTokens + totalOutputTokens,
+      byAgent,
+    };
+  }
+
+  getRoomUsageSummary(roomId: string): UsageSummary {
+    const rows = this.db
+      .prepare('SELECT * FROM usage_records WHERE room_id = ? ORDER BY created_at ASC')
+      .all(roomId) as Record<string, unknown>[];
+    return this.aggregateUsageRows(rows, 'room', roomId);
+  }
+
+  getGlobalUsageSummary(): UsageSummary {
+    const rows = this.db
+      .prepare('SELECT * FROM usage_records ORDER BY created_at DESC')
+      .all() as Record<string, unknown>[];
+    return this.aggregateUsageRows(rows, 'global');
   }
 }

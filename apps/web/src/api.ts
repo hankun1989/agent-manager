@@ -5,10 +5,27 @@ import type {
   CollaborationPlan,
   CreateRoomInput,
   DiscoveredCliCandidate,
+  MemoryEntry,
   Room,
+  RoomGitStatus,
+  RoutineTask,
   ServerEvent,
   UpsertAgentInput,
+  UpsertMemoryInput,
+  UpsertRoutineInput,
+  UsageSummary,
 } from '@am/shared';
+
+declare global {
+  interface Window {
+    /** 运行在 Electron 桌面壳中时注入的原生桥接能力 */
+    amDesktop?: {
+      isElectron: boolean;
+      platform: string;
+      pickDirectory: () => Promise<string | null>;
+    };
+  }
+}
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -24,7 +41,9 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () =>
-    request<{ ok: boolean; name: string; dataDir: string; defaultWorkspaceDir: string }>('/api/health'),
+    request<{ ok: boolean; name: string; version: string; dataDir: string; defaultWorkspaceDir: string }>(
+      '/api/health',
+    ),
 
   // ==================== Agents ====================
   listAgents: () => request<{ agents: AgentConfig[] }>('/api/agents'),
@@ -56,15 +75,27 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // ==================== Rooms ====================
+  // ==================== Rooms & Git Worktree & Usage ====================
   listRooms: () => request<{ rooms: Room[] }>('/api/rooms'),
   createRoom: (input: CreateRoomInput) =>
     request<{ room: Room }>('/api/rooms', { method: 'POST', body: JSON.stringify(input) }),
   getRoomDetail: (id: string) =>
-    request<{ room: Room; messages: ChatMessage[]; artifacts: ArtifactItem[]; running: boolean }>(
-      `/api/rooms/${id}`,
-    ),
+    request<{
+      room: Room;
+      messages: ChatMessage[];
+      artifacts: ArtifactItem[];
+      usage: UsageSummary;
+      running: boolean;
+    }>(`/api/rooms/${id}`),
   deleteRoom: (id: string) => request<{ deleted: boolean }>(`/api/rooms/${id}`, { method: 'DELETE' }),
+  getRoomGit: (id: string) => request<{ git: RoomGitStatus }>(`/api/rooms/${id}/git`),
+  mergeRoomGit: (id: string, commitMessage?: string) =>
+    request<{ merged: boolean; message: string; mergedCommit?: string }>(`/api/rooms/${id}/git/merge`, {
+      method: 'POST',
+      body: JSON.stringify({ commitMessage }),
+    }),
+  getRoomUsage: (id: string) => request<{ usage: UsageSummary }>(`/api/rooms/${id}/usage`),
+  getGlobalUsage: () => request<{ usage: UsageSummary }>('/api/usage/summary'),
   negotiateRoom: (id: string, feedback?: string) =>
     request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/negotiate`, {
       method: 'POST',
@@ -89,6 +120,33 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ content, renegotiate }),
     }),
+
+  // ==================== Long-Term Memories ====================
+  listMemories: (workspaceDir?: string) =>
+    request<{ memories: MemoryEntry[] }>(
+      workspaceDir ? `/api/memories?workspaceDir=${encodeURIComponent(workspaceDir)}` : '/api/memories',
+    ),
+  createMemory: (input: UpsertMemoryInput) =>
+    request<{ memory: MemoryEntry }>('/api/memories', { method: 'POST', body: JSON.stringify(input) }),
+  updateMemory: (id: string, patch: Partial<UpsertMemoryInput>) =>
+    request<{ memory: MemoryEntry }>(`/api/memories/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteMemory: (id: string) => request<{ deleted: boolean }>(`/api/memories/${id}`, { method: 'DELETE' }),
+
+  // ==================== Routines ====================
+  listRoutines: () => request<{ routines: RoutineTask[] }>('/api/routines'),
+  createRoutine: (input: UpsertRoutineInput) =>
+    request<{ routine: RoutineTask }>('/api/routines', { method: 'POST', body: JSON.stringify(input) }),
+  updateRoutine: (id: string, patch: Partial<UpsertRoutineInput>) =>
+    request<{ routine: RoutineTask }>(`/api/routines/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteRoutine: (id: string) => request<{ deleted: boolean }>(`/api/routines/${id}`, { method: 'DELETE' }),
+  runRoutineNow: (id: string) =>
+    request<{ routine: RoutineTask; room: Room }>(`/api/routines/${id}/run`, { method: 'POST' }),
 };
 
 /** 创建带自动重连的 WebSocket 事件订阅 */

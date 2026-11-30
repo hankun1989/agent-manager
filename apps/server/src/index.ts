@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
@@ -17,7 +16,12 @@ import {
   type AgentConfig,
   type CollaborationPlan,
   type CreateRoomInput,
+  type MemoryEntry,
+  type Room,
+  type RoutineTask,
   type UpsertAgentInput,
+  type UpsertMemoryInput,
+  type UpsertRoutineInput,
 } from '@am/shared';
 import Fastify from 'fastify';
 import { nanoid } from 'nanoid';
@@ -26,6 +30,13 @@ import { AmDatabase } from './db.js';
 import { EventHub } from './hub.js';
 import { RoomOrchestrator } from './orchestrator.js';
 import { buildSetupAssistantPrompt } from './prompts.js';
+import { computeNextRunAt, RoutineScheduler } from './scheduler.js';
+import {
+  cleanupRoomWorktree,
+  createRoomWorktree,
+  getRoomGitStatus,
+  mergeRoomWorktree,
+} from './worktree.js';
 
 /** 将新建输入标准化为完整的 AgentConfig */
 async function buildAgentConfig(
@@ -87,14 +98,110 @@ async function bootstrapAgentsIfEmpty(db: AmDatabase) {
   }
 }
 
-export async function createServer(options?: { dataDir?: string }) {
+export async function createServer(options?: { dataDir?: string; enableScheduler?: boolean }) {
   const db = new AmDatabase(options?.dataDir);
   const hub = new EventHub();
   const orchestrator = new RoomOrchestrator(db, hub);
 
   await bootstrapAgentsIfEmpty(db);
 
+  /** 统一的建群辅助方法（供用户手动建群与定时例行任务触发共同调用） */
+  const createAndLaunchRoom = async (
+    body: CreateRoomInput & { routineId?: string; autoApprove?: boolean },
+  ): Promise<Room> => {
+    const now = new Date().toISOString();
+    const roomId = `room_${nanoid(8)}`;
+    const workspaceDir = body.workspaceDir ? expandHomePath(body.workspaceDir.trim()) : '';
+
+    let worktreeInfo: { worktreePath: string; worktreeBranch: string; baseBranch: string } | null = null;
+    if (body.useWorktree && workspaceDir) {
+      worktreeInfo = await createRoomWorktree(workspaceDir, roomId, db.dataDir).catch(() => null);
+    }
+
+    const room = db.saveRoom({
+      id: roomId,
+      title: body.title.trim(),
+      objective: body.objective.trim(),
+      workspaceDir,
+      useWorktree: Boolean(body.useWorktree && worktreeInfo),
+      worktreePath: worktreeInfo?.worktreePath,
+      worktreeBranch: worktreeInfo?.worktreeBranch,
+      baseBranch: worktreeInfo?.baseBranch,
+      routineId: body.routineId,
+      status: 'briefing',
+      memberIds: body.memberIds,
+      facilitatorId: body.facilitatorId ?? body.memberIds[0],
+      currentStepIndex: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const introMsg = db.saveMessage({
+      id: `msg_${nanoid(10)}`,
+      roomId: room.id,
+      senderType: 'user',
+      senderId: 'user',
+      senderName: body.routineId ? '定时例行任务' : '你',
+      phase: 'briefing',
+      kind: 'text',
+      content: `**任务目标**：${room.title}\n\n${room.objective}${
+        room.worktreePath
+          ? `\n\n工作区隔离：已自动创建独立 Git Worktree 分支 \`${room.worktreeBranch}\`（基于 \`${room.baseBranch}\`），路径：\`${room.worktreePath}\``
+          : room.workspaceDir
+            ? `\n\n工作目录：\`${room.workspaceDir}\``
+            : ''
+      }`,
+      createdAt: now,
+    });
+
+    hub.broadcast({ type: 'room:updated', room });
+    hub.broadcast({ type: 'message:created', message: introMsg });
+
+    if (body.autoStartNegotiation !== false) {
+      orchestrator.startNegotiation(room.id, undefined, Boolean(body.autoApprove));
+    }
+    return db.getRoom(room.id) ?? room;
+  };
+
+  // 启动定时例行任务调度器
+  const scheduler = new RoutineScheduler(db, hub, async (routine) => {
+    const validMembers = routine.memberIds.filter((id) => Boolean(db.getAgent(id)));
+    const fallbackMembers = db
+      .listAgents()
+      .filter((a) => a.enabled)
+      .slice(0, 2)
+      .map((a) => a.id);
+    const memberIds = validMembers.length > 0 ? validMembers : fallbackMembers;
+    if (memberIds.length === 0) {
+      throw new Error('例行任务未配置可用的本机 CLI 成员');
+    }
+    const stamp = new Date().toLocaleString('zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return createAndLaunchRoom({
+      title: `[例行] ${routine.name} (${stamp})`,
+      objective: routine.objective,
+      workspaceDir: routine.workspaceDir,
+      useWorktree: routine.useWorktree,
+      memberIds,
+      routineId: routine.id,
+      autoStartNegotiation: true,
+      autoApprove: routine.approvalPolicy === 'auto_execute',
+    });
+  });
+
+  if (options?.enableScheduler !== false) {
+    scheduler.start();
+  }
+
   const app = Fastify({ logger: false });
+  app.addHook('onClose', async () => {
+    scheduler.stop();
+  });
+
   await app.register(cors, { origin: true });
   await app.register(websocket);
 
@@ -102,7 +209,7 @@ export async function createServer(options?: { dataDir?: string }) {
   app.get('/api/health', async () => ({
     ok: true,
     name: 'Agent Manager (AM)',
-    version: '0.1.0',
+    version: '0.2.0',
     dataDir: db.dataDir,
     defaultWorkspaceDir: process.cwd(),
   }));
@@ -113,11 +220,9 @@ export async function createServer(options?: { dataDir?: string }) {
     socket.on('close', () => hub.removeClient(socket));
   });
 
-  // ==================== Agent Registry（自由增删 / 隐藏 / 扫描 / AI 帮配） ====================
+  // ==================== Agent Registry ====================
 
-  app.get('/api/agents', async () => {
-    return { agents: db.listAgents() };
-  });
+  app.get('/api/agents', async () => ({ agents: db.listAgents() }));
 
   app.post<{ Body: UpsertAgentInput }>('/api/agents', async (req, reply) => {
     const body = req.body;
@@ -169,12 +274,10 @@ export async function createServer(options?: { dataDir?: string }) {
     return { deleted: true };
   });
 
-  /** 扫描本机已安装的 CLI 候选项与 ~/.am/adapters/*.yaml（只返回候选，由用户决定是否加入） */
   app.post('/api/agents/discover', async () => {
     const existing = db.listAgents();
     const existingSlugs = new Set(existing.map((a) => a.slug));
 
-    // 同时刷新已注册成员的探测状态
     for (const agent of existing) {
       const probe = await probeExecutable(agent.command);
       if (probe.found !== agent.detected || probe.resolvedPath !== agent.detectedPath) {
@@ -213,7 +316,6 @@ export async function createServer(options?: { dataDir?: string }) {
     };
   });
 
-  /** 一键连通性自检（Dry-run Ping） */
   app.post<{ Params: { id: string } }>('/api/agents/:id/test', async (req, reply) => {
     const agent = db.getAgent(req.params.id);
     if (!agent) return reply.code(404).send({ error: '未找到该 CLI 成员' });
@@ -231,9 +333,6 @@ export async function createServer(options?: { dataDir?: string }) {
     return { ...res, agent: updated };
   });
 
-  /**
-   * 「AI 帮配 AI」向导接口：让已在线的主力 CLI 帮助不会配置的同学生成新 CLI 适配器配置
-   */
   app.post<{
     Body: { helperAgentId: string; description: string; helpText?: string; saveYaml?: boolean };
   }>('/api/agents/ai-configure', async (req, reply) => {
@@ -264,7 +363,6 @@ export async function createServer(options?: { dataDir?: string }) {
         });
       }
 
-      // 可选：同步落盘一份 YAML 到 ~/.am/adapters/ 便于分享与备份
       let yamlPath: string | undefined;
       if (saveYaml) {
         const dir = path.join(db.dataDir, 'adapters');
@@ -281,11 +379,9 @@ export async function createServer(options?: { dataDir?: string }) {
     }
   });
 
-  // ==================== Rooms（任务群与 4 阶段状态机） ====================
+  // ==================== Rooms & Git Worktree ====================
 
-  app.get('/api/rooms', async () => ({
-    rooms: db.listRooms(),
-  }));
+  app.get('/api/rooms', async () => ({ rooms: db.listRooms() }));
 
   app.post<{ Body: CreateRoomInput }>('/api/rooms', async (req, reply) => {
     const body = req.body;
@@ -295,44 +391,8 @@ export async function createServer(options?: { dataDir?: string }) {
     if (!Array.isArray(body.memberIds) || body.memberIds.length === 0) {
       return reply.code(400).send({ error: '请至少选择 1 位 CLI 成员进群' });
     }
-
-    const now = new Date().toISOString();
-    const room = db.saveRoom({
-      id: `room_${nanoid(8)}`,
-      title: body.title.trim(),
-      objective: body.objective.trim(),
-      workspaceDir: body.workspaceDir ? expandHomePath(body.workspaceDir.trim()) : '',
-      status: 'briefing',
-      memberIds: body.memberIds,
-      facilitatorId: body.facilitatorId ?? body.memberIds[0],
-      currentStepIndex: 0,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    // 记录首条任务需求消息
-    const introMsg = db.saveMessage({
-      id: `msg_${nanoid(10)}`,
-      roomId: room.id,
-      senderType: 'user',
-      senderId: 'user',
-      senderName: '你',
-      phase: 'briefing',
-      kind: 'text',
-      content: `**任务目标**：${room.title}\n\n${room.objective}${
-        room.workspaceDir ? `\n\n工作目录：\`${room.workspaceDir}\`` : ''
-      }`,
-      createdAt: now,
-    });
-
-    hub.broadcast({ type: 'room:updated', room });
-    hub.broadcast({ type: 'message:created', message: introMsg });
-
-    if (body.autoStartNegotiation !== false) {
-      orchestrator.startNegotiation(room.id);
-    }
-
-    return reply.code(201).send({ room: db.getRoom(room.id) ?? room });
+    const room = await createAndLaunchRoom(body);
+    return reply.code(201).send({ room });
   });
 
   app.get<{ Params: { id: string } }>('/api/rooms/:id', async (req, reply) => {
@@ -342,19 +402,53 @@ export async function createServer(options?: { dataDir?: string }) {
       room,
       messages: db.listMessages(room.id),
       artifacts: db.listArtifacts(room.id),
+      usage: db.getRoomUsageSummary(room.id),
       running: orchestrator.isRunning(room.id),
     };
   });
 
   app.delete<{ Params: { id: string } }>('/api/rooms/:id', async (req, reply) => {
+    const existing = db.getRoom(req.params.id);
+    if (!existing) return reply.code(404).send({ error: '任务群不存在' });
     if (orchestrator.isRunning(req.params.id)) {
       orchestrator.pauseRoom(req.params.id);
     }
-    const ok = db.deleteRoom(req.params.id);
-    if (!ok) return reply.code(404).send({ error: '任务群不存在' });
+    await cleanupRoomWorktree(existing);
+    db.deleteRoom(req.params.id);
     hub.broadcast({ type: 'room:deleted', roomId: req.params.id });
     return { deleted: true };
   });
+
+  app.get<{ Params: { id: string } }>('/api/rooms/:id/git', async (req, reply) => {
+    const room = db.getRoom(req.params.id);
+    if (!room) return reply.code(404).send({ error: '任务群不存在' });
+    const git = await getRoomGitStatus(room);
+    return { git };
+  });
+
+  app.post<{ Params: { id: string }; Body: { commitMessage?: string } }>(
+    '/api/rooms/:id/git/merge',
+    async (req, reply) => {
+      const room = db.getRoom(req.params.id);
+      if (!room) return reply.code(404).send({ error: '任务群不存在' });
+      try {
+        const result = await mergeRoomWorktree(room, req.body?.commitMessage);
+        return result;
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
+  app.get<{ Params: { id: string } }>('/api/rooms/:id/usage', async (req, reply) => {
+    const room = db.getRoom(req.params.id);
+    if (!room) return reply.code(404).send({ error: '任务群不存在' });
+    return { usage: db.getRoomUsageSummary(room.id) };
+  });
+
+  app.get('/api/usage/summary', async () => ({
+    usage: db.getGlobalUsageSummary(),
+  }));
 
   app.post<{ Params: { id: string }; Body: { feedback?: string } }>(
     '/api/rooms/:id/negotiate',
@@ -429,7 +523,143 @@ export async function createServer(options?: { dataDir?: string }) {
     },
   );
 
-  // 生产模式或 Electron 模式下自动托管已编译的 apps/web/dist
+  // ==================== Long-Term Memories（跨任务长期记忆） ====================
+
+  app.get<{ Querystring: { workspaceDir?: string } }>('/api/memories', async (req) => ({
+    memories: db.listMemories(req.query.workspaceDir),
+  }));
+
+  app.post<{ Body: UpsertMemoryInput }>('/api/memories', async (req, reply) => {
+    const body = req.body;
+    if (!body?.title?.trim() || !body?.content?.trim()) {
+      return reply.code(400).send({ error: '记忆标题和内容不能为空' });
+    }
+    const now = new Date().toISOString();
+    const memory: MemoryEntry = {
+      id: `mem_${nanoid(8)}`,
+      workspaceDir: body.workspaceDir?.trim() ? expandHomePath(body.workspaceDir.trim()) : '__global__',
+      category: body.category ?? 'context',
+      title: body.title.trim(),
+      content: body.content.trim(),
+      source: 'manual',
+      pinned: Boolean(body.pinned),
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.saveMemory(memory);
+    hub.broadcast({ type: 'memory:updated', memory });
+    return reply.code(201).send({ memory });
+  });
+
+  app.patch<{ Params: { id: string }; Body: Partial<UpsertMemoryInput> }>(
+    '/api/memories/:id',
+    async (req, reply) => {
+      const existing = db.getMemory(req.params.id);
+      if (!existing) return reply.code(404).send({ error: '记忆条目不存在' });
+      const updated: MemoryEntry = {
+        ...existing,
+        workspaceDir: req.body.workspaceDir !== undefined
+          ? req.body.workspaceDir.trim() || '__global__'
+          : existing.workspaceDir,
+        category: req.body.category ?? existing.category,
+        title: req.body.title?.trim() ?? existing.title,
+        content: req.body.content?.trim() ?? existing.content,
+        pinned: req.body.pinned ?? existing.pinned,
+        updatedAt: new Date().toISOString(),
+      };
+      db.saveMemory(updated);
+      hub.broadcast({ type: 'memory:updated', memory: updated });
+      return { memory: updated };
+    },
+  );
+
+  app.delete<{ Params: { id: string } }>('/api/memories/:id', async (req, reply) => {
+    const ok = db.deleteMemory(req.params.id);
+    if (!ok) return reply.code(404).send({ error: '记忆条目不存在' });
+    hub.broadcast({ type: 'memory:deleted', memoryId: req.params.id });
+    return { deleted: true };
+  });
+
+  // ==================== Routines（定时例行任务） ====================
+
+  app.get('/api/routines', async () => ({ routines: db.listRoutines() }));
+
+  app.post<{ Body: UpsertRoutineInput }>('/api/routines', async (req, reply) => {
+    const body = req.body;
+    if (!body?.name?.trim() || !body?.objective?.trim()) {
+      return reply.code(400).send({ error: '例行任务名称和说明不能为空' });
+    }
+    if (!Array.isArray(body.memberIds) || body.memberIds.length === 0) {
+      return reply.code(400).send({ error: '请至少选择 1 位 CLI 成员' });
+    }
+    const now = new Date().toISOString();
+    const routine: RoutineTask = {
+      id: `rtn_${nanoid(8)}`,
+      name: body.name.trim(),
+      objective: body.objective.trim(),
+      workspaceDir: body.workspaceDir ? expandHomePath(body.workspaceDir.trim()) : '',
+      useWorktree: Boolean(body.useWorktree),
+      memberIds: body.memberIds,
+      scheduleKind: body.scheduleKind,
+      scheduleValue: body.scheduleValue,
+      approvalPolicy: body.approvalPolicy ?? 'wait_approval',
+      enabled: body.enabled ?? true,
+      nextRunAt: computeNextRunAt(body.scheduleKind, body.scheduleValue),
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.saveRoutine(routine);
+    hub.broadcast({ type: 'routine:updated', routine });
+    return reply.code(201).send({ routine });
+  });
+
+  app.patch<{ Params: { id: string }; Body: Partial<UpsertRoutineInput> }>(
+    '/api/routines/:id',
+    async (req, reply) => {
+      const existing = db.getRoutine(req.params.id);
+      if (!existing) return reply.code(404).send({ error: '例行任务不存在' });
+      const scheduleKind = req.body.scheduleKind ?? existing.scheduleKind;
+      const scheduleValue = req.body.scheduleValue ?? existing.scheduleValue;
+      const updated: RoutineTask = {
+        ...existing,
+        name: req.body.name?.trim() ?? existing.name,
+        objective: req.body.objective?.trim() ?? existing.objective,
+        workspaceDir:
+          req.body.workspaceDir !== undefined
+            ? expandHomePath(req.body.workspaceDir.trim())
+            : existing.workspaceDir,
+        useWorktree: req.body.useWorktree ?? existing.useWorktree,
+        memberIds: req.body.memberIds ?? existing.memberIds,
+        scheduleKind,
+        scheduleValue,
+        approvalPolicy: req.body.approvalPolicy ?? existing.approvalPolicy,
+        enabled: req.body.enabled ?? existing.enabled,
+        nextRunAt: computeNextRunAt(scheduleKind, scheduleValue),
+        updatedAt: new Date().toISOString(),
+      };
+      db.saveRoutine(updated);
+      hub.broadcast({ type: 'routine:updated', routine: updated });
+      return { routine: updated };
+    },
+  );
+
+  app.delete<{ Params: { id: string } }>('/api/routines/:id', async (req, reply) => {
+    const ok = db.deleteRoutine(req.params.id);
+    if (!ok) return reply.code(404).send({ error: '例行任务不存在' });
+    hub.broadcast({ type: 'routine:deleted', routineId: req.params.id });
+    return { deleted: true };
+  });
+
+  app.post<{ Params: { id: string } }>('/api/routines/:id/run', async (req, reply) => {
+    try {
+      const res = await scheduler.triggerNow(req.params.id);
+      return res;
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // 生产模式或 Electron 模式下自动托管 apps/web/dist
   const webDistDir = path.resolve(import.meta.dirname, '../../web/dist');
   try {
     await fs.access(webDistDir);
@@ -444,10 +674,9 @@ export async function createServer(options?: { dataDir?: string }) {
     // 开发模式由 Vite Dev Server 托管前端
   }
 
-  return { app, db, hub, orchestrator };
+  return { app, db, hub, orchestrator, scheduler };
 }
 
-// 直接运行入口
 const isDirectRun =
   process.argv[1] &&
   (process.argv[1].endsWith('/index.ts') || process.argv[1].endsWith('/index.js'));

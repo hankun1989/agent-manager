@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseStreamLine, stripAnsi } from './parsers.js';
-import type { DriverRunOptions, DriverRunResult } from './types.js';
+import { estimateTokens, type DriverRunOptions, type DriverRunResult, type DriverUsageInfo } from './types.js';
 
 /** 构造带常见本机 CLI 目录的完整 PATH，确保守护进程/Electron 下总能找到本机工具 */
 export function buildAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
@@ -87,6 +87,7 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
       let stderrBuf = '';
       let stdoutLineBuf = '';
       let rawEventsCount = 0;
+      let exactUsage: DriverUsageInfo | undefined;
       let settled = false;
 
       const finish = (err?: Error, code = 0) => {
@@ -100,12 +101,20 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
         }
         // 优先使用结构化流内容 / 快照，否则优雅回退到清洗后的纯文本 stdout
         const finalContent = (content.trim() || lastSnapshot.trim() || stripAnsi(rawStdoutFallback).trim());
+        const resolvedContent =
+          finalContent || (stderrBuf.trim() ? `[无正文输出，stderr 摘要]\n${stripAnsi(stderrBuf).trim()}` : '');
         resolve({
-          content: finalContent || (stderrBuf.trim() ? `[无正文输出，stderr 摘要]\n${stripAnsi(stderrBuf).trim()}` : ''),
+          content: resolvedContent,
           thinking: thinking.trim(),
           exitCode: code,
           durationMs: Date.now() - start,
           rawEventsCount,
+          usage: exactUsage ?? {
+            inputTokens: estimateTokens(prompt),
+            outputTokens: estimateTokens(resolvedContent + thinking),
+            cachedInputTokens: 0,
+            exact: false,
+          },
         });
       };
 
@@ -137,6 +146,18 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
         if (parsed.thinkingDelta) {
           thinking += parsed.thinkingDelta;
           onDelta?.({ thinkingDelta: parsed.thinkingDelta });
+        }
+        if (parsed.usage) {
+          if (!exactUsage) {
+            exactUsage = { ...parsed.usage };
+          } else {
+            exactUsage = {
+              inputTokens: Math.max(exactUsage.inputTokens, parsed.usage.inputTokens),
+              outputTokens: Math.max(exactUsage.outputTokens, parsed.usage.outputTokens),
+              cachedInputTokens: Math.max(exactUsage.cachedInputTokens, parsed.usage.cachedInputTokens),
+              exact: true,
+            };
+          }
         }
         if (parsed.contentDelta) {
           content += parsed.contentDelta;

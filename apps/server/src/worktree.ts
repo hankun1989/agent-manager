@@ -1,0 +1,243 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import type { GitChangedFile, Room, RoomGitStatus } from '@am/shared';
+
+const execFileAsync = promisify(execFile);
+
+async function runGit(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, {
+    cwd,
+    maxBuffer: 10 * 1024 * 1024,
+  });
+  return stdout.trimEnd();
+}
+
+/** 检测目录是否位于有效的 Git 仓库中 */
+export async function detectGitRepo(dir: string): Promise<{
+  isGitRepo: boolean;
+  repoRoot?: string;
+  currentBranch?: string;
+}> {
+  if (!dir) return { isGitRepo: false };
+  try {
+    await fs.access(dir);
+    const repoRoot = (await runGit(dir, ['rev-parse', '--show-toplevel'])).trim();
+    const currentBranch = (await runGit(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+    return { isGitRepo: true, repoRoot, currentBranch };
+  } catch {
+    return { isGitRepo: false };
+  }
+}
+
+/** 为指定任务群创建物理隔离的 Git Worktree 目录与独立分支 */
+export async function createRoomWorktree(
+  workspaceDir: string,
+  roomId: string,
+  dataDir: string,
+): Promise<{ worktreePath: string; worktreeBranch: string; baseBranch: string } | null> {
+  const info = await detectGitRepo(workspaceDir);
+  if (!info.isGitRepo || !info.repoRoot || !info.currentBranch) {
+    return null;
+  }
+
+  // 确认仓库至少已有 1 次提交（空仓库无法拉出 worktree）
+  try {
+    await runGit(info.repoRoot, ['rev-parse', '--verify', 'HEAD']);
+  } catch {
+    return null;
+  }
+
+  const worktreesBase = path.join(dataDir, 'worktrees');
+  await fs.mkdir(worktreesBase, { recursive: true });
+  const worktreePath = path.join(worktreesBase, roomId);
+  const worktreeBranch = `am/${roomId}`;
+
+  await runGit(info.repoRoot, ['worktree', 'add', '-b', worktreeBranch, worktreePath, info.currentBranch]);
+  return {
+    worktreePath,
+    worktreeBranch,
+    baseBranch: info.currentBranch,
+  };
+}
+
+/** 清理任务群绑定的 Git Worktree 目录（静默容错） */
+export async function cleanupRoomWorktree(room: Room): Promise<void> {
+  if (!room.worktreePath || !room.workspaceDir) return;
+  try {
+    const info = await detectGitRepo(room.workspaceDir);
+    if (info.isGitRepo && info.repoRoot) {
+      await runGit(info.repoRoot, ['worktree', 'remove', '--force', room.worktreePath]);
+    }
+  } catch {
+    await fs.rm(room.worktreePath, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** 读取任务群当前工作区（或独立 Worktree）的文件变更与 Diff 快照 */
+export async function getRoomGitStatus(room: Room): Promise<RoomGitStatus> {
+  const effectiveDir = room.worktreePath || room.workspaceDir;
+  if (!effectiveDir) {
+    return {
+      isGitRepo: false,
+      effectiveDir: '',
+      usingWorktree: false,
+      changedFiles: [],
+      diffText: '',
+      aheadCommits: 0,
+    };
+  }
+
+  const info = await detectGitRepo(effectiveDir);
+  if (!info.isGitRepo) {
+    return {
+      isGitRepo: false,
+      effectiveDir,
+      usingWorktree: Boolean(room.worktreePath),
+      changedFiles: [],
+      diffText: '',
+      aheadCommits: 0,
+    };
+  }
+
+  const porcelain = await runGit(effectiveDir, ['status', '--porcelain']);
+  const changedFiles: GitChangedFile[] = porcelain
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => ({
+      status: line.slice(0, 2).trim() || 'M',
+      path: line.slice(3).trim(),
+    }));
+
+  // 汇总工作区未提交 Diff + 若在 Worktree 分支上则附加相对 baseBranch 的分支 Diff
+  const diffParts: string[] = [];
+  let aheadCommits = 0;
+
+  if (room.worktreePath && room.baseBranch) {
+    try {
+      const countStr = await runGit(effectiveDir, [
+        'rev-list',
+        '--count',
+        `${room.baseBranch}..HEAD`,
+      ]);
+      aheadCommits = Number(countStr.trim()) || 0;
+      if (aheadCommits > 0) {
+        const committedDiff = await runGit(effectiveDir, ['diff', `${room.baseBranch}...HEAD`]);
+        if (committedDiff) diffParts.push(committedDiff);
+      }
+    } catch {
+      // 忽略分支对比异常
+    }
+  }
+
+  try {
+    const workingDiff = await runGit(effectiveDir, ['diff', 'HEAD']);
+    if (workingDiff) diffParts.push(workingDiff);
+  } catch {
+    const unstaged = await runGit(effectiveDir, ['diff']).catch(() => '');
+    if (unstaged) diffParts.push(unstaged);
+  }
+
+  // 把新建未追踪的小文件也拼入可读 Diff 预览
+  const untracked = changedFiles.filter((f) => f.status === '??').slice(0, 8);
+  for (const file of untracked) {
+    try {
+      const fullPath = path.join(effectiveDir, file.path);
+      const stat = await fs.stat(fullPath);
+      if (stat.isFile() && stat.size <= 32 * 1024) {
+        const body = await fs.readFile(fullPath, 'utf8');
+        const preview = body
+          .split('\n')
+          .slice(0, 80)
+          .map((l) => `+${l}`)
+          .join('\n');
+        diffParts.push(`diff --git a/${file.path} b/${file.path}\nnew file\n--- /dev/null\n+++ b/${file.path}\n${preview}`);
+      }
+    } catch {
+      // 跳过无法读取的文件
+    }
+  }
+
+  const rawDiff = diffParts.join('\n\n');
+  const maxLen = 60_000;
+  const diffText =
+    rawDiff.length > maxLen ? `${rawDiff.slice(0, maxLen)}\n\n...（Diff 过长，已截断显示前 60KB）` : rawDiff;
+
+  return {
+    isGitRepo: true,
+    effectiveDir,
+    usingWorktree: Boolean(room.worktreePath),
+    branch: info.currentBranch,
+    baseBranch: room.baseBranch,
+    worktreePath: room.worktreePath,
+    changedFiles,
+    diffText,
+    aheadCommits,
+  };
+}
+
+/**
+ * 将独立 Worktree 分支上的成果自动提交并一键合并回原仓库基础分支
+ */
+export async function mergeRoomWorktree(
+  room: Room,
+  commitMessage?: string,
+): Promise<{ merged: boolean; message: string; mergedCommit?: string }> {
+  if (!room.worktreePath || !room.worktreeBranch || !room.baseBranch || !room.workspaceDir) {
+    throw new Error('当前任务群未启用独立 Git Worktree 隔离，无需跨分支合并');
+  }
+
+  // 1. 如 Worktree 中有未提交改动，先提交到独立分支
+  const wtStatus = await runGit(room.worktreePath, ['status', '--porcelain']);
+  if (wtStatus.trim()) {
+    await runGit(room.worktreePath, ['add', '-A']);
+    const msg = commitMessage?.trim() || `chore(am): apply worktree deliverables for "${room.title}"`;
+    await runGit(room.worktreePath, ['commit', '-m', msg]);
+  }
+
+  // 检查是否真的有新提交需要合并
+  const aheadStr = await runGit(room.worktreePath, [
+    'rev-list',
+    '--count',
+    `${room.baseBranch}..${room.worktreeBranch}`,
+  ]);
+  if ((Number(aheadStr.trim()) || 0) === 0) {
+    return { merged: false, message: 'Worktree 分支目前没有新的代码变更需要合并' };
+  }
+
+  // 2. 检查主仓库是否干净，防止覆盖用户未提交的本地修改
+  const mainInfo = await detectGitRepo(room.workspaceDir);
+  if (!mainInfo.isGitRepo || !mainInfo.repoRoot) {
+    throw new Error('原工作区不是有效的 Git 仓库');
+  }
+  const mainDirty = await runGit(mainInfo.repoRoot, ['status', '--porcelain']);
+  if (mainDirty.trim()) {
+    throw new Error('主工作区存在未提交改动，请先 commit 或 stash 后再执行一键合并');
+  }
+
+  // 3. 在主仓库执行 --no-ff 合并，冲突时自动回滚保持主分支干净
+  try {
+    await runGit(mainInfo.repoRoot, ['checkout', room.baseBranch]);
+    await runGit(mainInfo.repoRoot, [
+      'merge',
+      '--no-ff',
+      room.worktreeBranch,
+      '-m',
+      `merge(am): ${room.title} (${room.worktreeBranch})`,
+    ]);
+    const mergedCommit = (await runGit(mainInfo.repoRoot, ['rev-parse', '--short', 'HEAD'])).trim();
+    return {
+      merged: true,
+      mergedCommit,
+      message: `已成功将 ${room.worktreeBranch} 合并回 ${room.baseBranch}（提交 ${mergedCommit}）`,
+    };
+  } catch (err) {
+    await runGit(mainInfo.repoRoot, ['merge', '--abort']).catch(() => {});
+    throw new Error(
+      `合并到 ${room.baseBranch} 时发生冲突，已自动回滚保持主分支安全：${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+}

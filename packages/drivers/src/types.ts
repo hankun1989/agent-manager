@@ -15,6 +15,15 @@ export interface DriverRunOptions {
   onDelta?: (delta: { contentDelta?: string; thinkingDelta?: string }) => void;
 }
 
+/** 单次调用提取或估算的 Token 用量 */
+export interface DriverUsageInfo {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  /** true 表示直接来自 CLI/ACP 返回的精确 usage；false 表示字符估算值 */
+  exact: boolean;
+}
+
 /** 驱动层单次运行结果 */
 export interface DriverRunResult {
   content: string;
@@ -22,4 +31,18 @@ export interface DriverRunResult {
   exitCode: number;
   durationMs: number;
   rawEventsCount: number;
+  usage: DriverUsageInfo;
+}
+
+/** 当某些纯文本 CLI 不返回官方 usage 时，按中英混合文本做保守 Token 估算 */
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  let cjkCount = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x4e00 && code <= 0x9fff) cjkCount += 1;
+  }
+  const otherCount = text.length - cjkCount;
+  // 中文约 1.4 字 ≈ 1 token，英文/代码约 3.8 字符 ≈ 1 token
+  return Math.max(1, Math.round(cjkCount / 1.4 + otherCount / 3.8));
 }

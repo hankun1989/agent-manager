@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { buildAugmentedEnv } from './cli-driver.js';
-import { stripAnsi } from './parsers.js';
-import type { DriverRunOptions, DriverRunResult } from './types.js';
+import { extractUsageObject, stripAnsi } from './parsers.js';
+import { estimateTokens, type DriverRunOptions, type DriverRunResult, type DriverUsageInfo } from './types.js';
 
 interface JsonRpcMessage {
   jsonrpc?: string;
@@ -35,6 +35,7 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
     let stderrBuf = '';
     let stdoutBuf = '';
     let rawEventsCount = 0;
+    let exactUsage: DriverUsageInfo | undefined;
     let settled = false;
 
     const pending = new Map<
@@ -73,12 +74,20 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
       if (settled) return;
       settled = true;
       cleanup();
+      const finalContent = content.trim();
+      const finalThinking = thinking.trim();
       resolve({
-        content: content.trim(),
-        thinking: thinking.trim(),
+        content: finalContent,
+        thinking: finalThinking,
         exitCode: 0,
         durationMs: Date.now() - start,
         rawEventsCount,
+        usage: exactUsage ?? {
+          inputTokens: estimateTokens(prompt),
+          outputTokens: estimateTokens(finalContent + finalThinking),
+          cachedInputTokens: 0,
+          exact: false,
+        },
       });
     };
 
@@ -266,6 +275,11 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
           sessionId,
           prompt: [{ type: 'text', text: prompt }],
         });
+
+        const promptUsage = extractUsageObject(promptRes.usage);
+        if (promptUsage) {
+          exactUsage = promptUsage;
+        }
 
         // 某些 ACP 服务端会在 session/prompt 结果里补充最终文本
         if (!content.trim() && typeof promptRes.text === 'string') {

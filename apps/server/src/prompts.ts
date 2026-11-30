@@ -4,11 +4,30 @@ import {
   type ArtifactItem,
   type ChatMessage,
   type CollaborationPlan,
+  type MemoryEntry,
   type RoleAssignment,
   type Room,
   type WorkflowStep,
 } from '@am/shared';
 import { nanoid } from 'nanoid';
+
+/** 格式化跨任务长期记忆清单（优先置顶与最近沉淀，最多注入 8 条，控制上下文精炼） */
+export function formatWorkspaceMemories(memories: MemoryEntry[]): string {
+  if (memories.length === 0) return '';
+  const selected = memories.slice(0, 8);
+  const categoryLabel: Record<MemoryEntry['category'], string> = {
+    preference: '团队偏好',
+    architecture: '架构约定',
+    lesson: '历史复盘',
+    context: '背景知识',
+  };
+  return `\n【工作区跨任务长期记忆（请务必遵守与复用）】\n${selected
+    .map(
+      (m, i) =>
+        `${i + 1}. [${categoryLabel[m.category]}${m.pinned ? '·置顶' : ''}] ${m.title}：${m.content.slice(0, 320)}`,
+    )
+    .join('\n')}\n`;
+}
 
 /** 格式化群成员能力清单，供群内协商分工参考 */
 export function formatMemberDirectory(members: AgentConfig[]): string {
@@ -29,8 +48,9 @@ export function buildNegotiationRound1Prompt(params: {
   members: AgentConfig[];
   priorProposals: Array<{ senderName: string; content: string }>;
   userFeedback?: string;
+  memories?: MemoryEntry[];
 }): string {
-  const { room, self, members, priorProposals, userFeedback } = params;
+  const { room, self, members, priorProposals, userFeedback, memories = [] } = params;
   const priorSection =
     priorProposals.length > 0
       ? `\n【前面同事已经发出的分工建议】\n${priorProposals
@@ -41,6 +61,7 @@ export function buildNegotiationRound1Prompt(params: {
   const feedbackSection = userFeedback
     ? `\n【用户刚刚补充的调整意见（最高优先级）】\n${userFeedback}\n`
     : '';
+  const memorySection = formatWorkspaceMemories(memories);
 
   return `你现在身处「Agent Manager (AM)」多智能体项目工作群中。
 你的身份是：**${self.name}**（id="${self.id}"，slug="@${self.slug}"）。
@@ -53,8 +74,8 @@ ${room.title}
 ${room.objective}
 
 【工作目录】
-${room.workspaceDir || '（未绑定代码目录，纯方案/内容协作模式）'}
-
+${room.worktreePath ? `${room.worktreePath}（独立 Git Worktree 分支 ${room.worktreeBranch}）` : room.workspaceDir || '（未绑定代码目录，纯方案/内容协作模式）'}
+${memorySection}
 【本群全部成员与能力画像】
 ${formatMemberDirectory(members)}
 ${priorSection}${feedbackSection}
@@ -275,11 +296,15 @@ export function buildStepExecutionPrompt(params: {
   plan: CollaborationPlan;
   priorArtifacts: ArtifactItem[];
   recentUserNotes: ChatMessage[];
+  memories?: MemoryEntry[];
 }): string {
-  const { room, agent, role, step, plan, priorArtifacts, recentUserNotes } = params;
+  const { room, agent, role, step, plan, priorArtifacts, recentUserNotes, memories = [] } = params;
+  const effectiveDir = room.worktreePath || room.workspaceDir;
   const writeInstruction =
-    role?.writeAccess === 'workspace_write' && room.workspaceDir
-      ? `你可以在工作目录 \`${room.workspaceDir}\` 中直接读取、修改或创建必要文件并运行验证命令。`
+    role?.writeAccess === 'workspace_write' && effectiveDir
+      ? `你可以在工作目录 \`${effectiveDir}\`${
+          room.worktreeBranch ? `（独立 Git Worktree 分支 \`${room.worktreeBranch}\`，与主分支物理隔离）` : ''
+        } 中直接读取、修改或创建必要文件并运行验证命令。`
       : '本环节你的权限为**只读模式**，请勿修改本地文件，直接输出清晰、可执行的 Markdown 方案/代码/报告即可。';
 
   const artifactsText =
@@ -294,6 +319,7 @@ export function buildStepExecutionPrompt(params: {
     recentUserNotes.length > 0
       ? `\n【用户在群里的最新补充指示】\n${recentUserNotes.map((m) => `- ${m.content}`).join('\n')}\n`
       : '';
+  const memorySection = formatWorkspaceMemories(memories);
 
   return `你现在处于「Agent Manager (AM)」项目工作群的**正式执行阶段**。
 
@@ -305,7 +331,7 @@ export function buildStepExecutionPrompt(params: {
 
 【总任务目标】
 ${room.title} — ${room.objective}
-
+${memorySection}
 【当前轮到你负责的环节（第 ${step.order}/${plan.steps.length} 步）】
 - 环节名称：${step.title}
 - 具体要求：${step.description}
