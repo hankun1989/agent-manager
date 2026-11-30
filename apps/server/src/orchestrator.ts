@@ -7,6 +7,7 @@ import type {
   CollaborationPlan,
   MemoryEntry,
   Room,
+  RoomActivityItem,
   RoomStatus,
 } from '@am/shared';
 import { nanoid } from 'nanoid';
@@ -21,6 +22,18 @@ import {
   normalizeOrFallbackPlan,
 } from './prompts.js';
 
+function summarizeLiveDetail(rawText: string, fallback: string): string {
+  const lines = rawText
+    .split('\n')
+    .map((l) => l.replace(/[*`#>]+/g, '').trim())
+    .filter(Boolean);
+  const last = lines[lines.length - 1];
+  if (!last) return fallback;
+  // 精简 /bin/zsh -lc "..." 包装，让执行的命令一眼可读
+  const simplified = last.replace(/\/bin\/(?:z?sh|bash)\s+-l?c\s+['"]?(.*?)['"]?$/, '$1').trim();
+  return simplified.length > 88 ? `${simplified.slice(0, 86)}…` : simplified;
+}
+
 /**
  * 群聊 4 阶段状态机编排引擎（Orchestrator）
  * 负责驱动：协商分工 -> 人类拍板门禁 -> 按步骤持麦执行 & 交叉审查 -> 实时流式推送与中止控制
@@ -28,6 +41,7 @@ import {
 export class RoomOrchestrator {
   private controllers = new Map<string, AbortController>();
   private runningRooms = new Set<string>();
+  private roomActivities = new Map<string, Map<string, RoomActivityItem>>();
 
   constructor(
     private db: AmDatabase,
@@ -36,6 +50,39 @@ export class RoomOrchestrator {
 
   isRunning(roomId: string): boolean {
     return this.runningRooms.has(roomId);
+  }
+
+  /** 获取某房间当前所有活跃成员的实时工作进度（供首屏渲染与断线重连恢复） */
+  getRoomActivities(roomId: string): RoomActivityItem[] {
+    const map = this.roomActivities.get(roomId);
+    if (!map) return [];
+    return Array.from(map.values());
+  }
+
+  private upsertActivity(item: RoomActivityItem) {
+    let map = this.roomActivities.get(item.roomId);
+    if (!map) {
+      map = new Map();
+      this.roomActivities.set(item.roomId, map);
+    }
+    map.set(item.key, item);
+    this.hub.broadcast({
+      type: 'room:activity',
+      roomId: item.roomId,
+      activities: Array.from(map.values()),
+    });
+  }
+
+  private removeActivity(roomId: string, key: string) {
+    const map = this.roomActivities.get(roomId);
+    if (!map) return;
+    map.delete(key);
+    if (map.size === 0) this.roomActivities.delete(roomId);
+    this.hub.broadcast({
+      type: 'room:activity',
+      roomId,
+      activities: Array.from(map.values()),
+    });
   }
 
   private getRoomMembers(room: Room): AgentConfig[] {
@@ -96,7 +143,7 @@ export class RoomOrchestrator {
   }
 
   /**
-   * 统一调用单个 Agent，并在执行过程中将流式正文和思考过程实时推送到群聊界面
+   * 统一调用单个 Agent，并在执行过程中将流式正文、思考过程与实时工作状态推送到群聊界面
    */
   private async invokeAgentToChat(params: {
     room: Room;
@@ -105,12 +152,30 @@ export class RoomOrchestrator {
     accessMode: 'read_only' | 'workspace_write';
     kind: ChatMessage['kind'];
     roleBadge?: string;
+    stageLabel?: string;
     signal: AbortSignal;
     silentDraft?: boolean;
     timeoutMs?: number;
     attachments?: AttachmentItem[];
   }): Promise<{ message?: ChatMessage; content: string; thinking: string }> {
-    const { room, agent, prompt, accessMode, kind, roleBadge, signal, silentDraft, timeoutMs, attachments } = params;
+    const {
+      room,
+      agent,
+      prompt,
+      accessMode,
+      kind,
+      roleBadge,
+      stageLabel,
+      signal,
+      silentDraft,
+      timeoutMs,
+      attachments,
+    } = params;
+
+    const startedAtIso = new Date().toISOString();
+    const startedMs = Date.now();
+    const effectiveStage = stageLabel || roleBadge || '正在协作处理';
+    const activityKey = `${agent.id}:${nanoid(6)}`;
 
     let msg: ChatMessage | undefined;
     if (!silentDraft) {
@@ -125,11 +190,33 @@ export class RoomOrchestrator {
         kind,
         content: '',
         thinking: '',
-        createdAt: new Date().toISOString(),
+        metadata: {
+          streaming: true,
+          startedAt: startedAtIso,
+          stageLabel: effectiveStage,
+        },
+        createdAt: startedAtIso,
       };
       this.db.saveMessage(msg);
       this.hub.broadcast({ type: 'message:created', message: msg });
     }
+
+    this.upsertActivity({
+      key: activityKey,
+      roomId: room.id,
+      agentId: agent.id,
+      agentName: agent.name,
+      roleBadge,
+      stageLabel: effectiveStage,
+      detail: '正在唤醒本机 CLI 进程并读取任务上下文…',
+      messageId: msg?.id,
+      startedAt: startedAtIso,
+      updatedAt: startedAtIso,
+    });
+
+    let liveThinkingBuf = '';
+    let liveContentBuf = '';
+    let lastActivityBroadcastMs = 0;
 
     let res;
     try {
@@ -142,34 +229,76 @@ export class RoomOrchestrator {
         timeoutMs,
         signal,
         onDelta: (delta) => {
-          if (!msg) return;
-          if (delta.contentDelta) msg.content += delta.contentDelta;
-          if (delta.thinkingDelta) msg.thinking = (msg.thinking ?? '') + delta.thinkingDelta;
-          this.hub.broadcast({
-            type: 'message:delta',
-            roomId: room.id,
-            messageId: msg.id,
-            contentDelta: delta.contentDelta,
-            thinkingDelta: delta.thinkingDelta,
-          });
+          if (delta.thinkingDelta) liveThinkingBuf += delta.thinkingDelta;
+          if (delta.contentDelta) liveContentBuf += delta.contentDelta;
+
+          if (msg) {
+            if (delta.contentDelta) msg.content += delta.contentDelta;
+            if (delta.thinkingDelta) msg.thinking = (msg.thinking ?? '') + delta.thinkingDelta;
+            this.hub.broadcast({
+              type: 'message:delta',
+              roomId: room.id,
+              messageId: msg.id,
+              contentDelta: delta.contentDelta,
+              thinkingDelta: delta.thinkingDelta,
+            });
+          }
+
+          const nowMs = Date.now();
+          if (nowMs - lastActivityBroadcastMs >= 180) {
+            lastActivityBroadcastMs = nowMs;
+            const detail = delta.thinkingDelta
+              ? summarizeLiveDetail(liveThinkingBuf, '正在思考与调用工具…')
+              : summarizeLiveDetail(
+                  liveContentBuf,
+                  `正在输出回复内容（已生成 ${liveContentBuf.length} 字）…`,
+                );
+            this.upsertActivity({
+              key: activityKey,
+              roomId: room.id,
+              agentId: agent.id,
+              agentName: agent.name,
+              roleBadge,
+              stageLabel: effectiveStage,
+              detail,
+              messageId: msg?.id,
+              startedAt: startedAtIso,
+              updatedAt: new Date(nowMs).toISOString(),
+            });
+          }
         },
       });
     } catch (err) {
+      this.removeActivity(room.id, activityKey);
       if (msg) {
         const errMsg = err instanceof Error ? err.message : String(err);
         msg.kind = 'error';
         msg.content = msg.content.trim()
           ? `${msg.content}\n\n> 调用中断：${errMsg}`
           : `调用未完成：${errMsg}`;
+        msg.metadata = {
+          ...(msg.metadata ?? {}),
+          streaming: false,
+          finishedAt: new Date().toISOString(),
+          durationMs: Date.now() - startedMs,
+        };
         this.db.saveMessage(msg);
         this.hub.broadcast({ type: 'message:completed', message: msg });
       }
       throw err;
     }
 
+    this.removeActivity(room.id, activityKey);
+
     if (msg) {
       msg.content = res.content || msg.content || '（该成员未返回正文输出）';
       msg.thinking = res.thinking || msg.thinking || undefined;
+      msg.metadata = {
+        ...(msg.metadata ?? {}),
+        streaming: false,
+        finishedAt: new Date().toISOString(),
+        durationMs: res.durationMs,
+      };
       this.db.saveMessage(msg);
       this.hub.broadcast({ type: 'message:completed', message: msg });
     }
@@ -267,6 +396,7 @@ export class RoomOrchestrator {
               accessMode: 'read_only',
               kind: 'proposal',
               roleBadge: '协商自荐中',
+              stageLabel: '围炉协商 · 分析需求与自荐分工',
               signal,
               timeoutMs: 90_000,
               attachments: roomAttachments,
@@ -318,6 +448,7 @@ export class RoomOrchestrator {
           accessMode: 'read_only',
           kind: 'text',
           roleBadge: '议程整理',
+          stageLabel: '议程汇总 · 生成结构化《角色与流程草案》',
           signal,
           silentDraft: true,
         });
@@ -666,6 +797,7 @@ export class RoomOrchestrator {
           accessMode,
           kind: 'step_output',
           roleBadge: role?.roleTitle ?? '执行成员',
+          stageLabel: `步骤 ${step.order}/${steps.length} · ${step.title}`,
           signal,
           attachments: roomAttachments,
         });
@@ -709,6 +841,7 @@ export class RoomOrchestrator {
                 accessMode: 'read_only',
                 kind: 'text',
                 roleBadge: reviewerRole?.roleTitle ?? '质量审查',
+                stageLabel: `质量审查 · 复核步骤 ${step.order}/${steps.length}`,
                 signal,
               });
               const reviewArt: ArtifactItem = {
@@ -889,6 +1022,7 @@ export class RoomOrchestrator {
               accessMode,
               kind: 'text',
               roleBadge: role?.roleTitle,
+              stageLabel: `定向回复 · 响应 @${target.slug} 提问`,
               signal: controller.signal,
               attachments: mergedAttachments,
             });

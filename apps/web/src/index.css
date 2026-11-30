@@ -125,3 +125,31 @@
   background: #f4ece0;
   color: #2f241d;
 }
+
+/* 角色思考与执行中的柔和流动进度条 */
+@keyframes am-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.am-shimmer-bar {
+  background: linear-gradient(
+    90deg,
+    rgba(224, 122, 72, 0.18) 0%,
+    rgba(224, 122, 72, 0.85) 35%,
+    rgba(63, 142, 104, 0.85) 65%,
+    rgba(224, 122, 72, 0.18) 100%
+  );
+  background-size: 200% 100%;
+  animation: am-shimmer 2.1s linear infinite;
+}
+
+/* 分栏拖拽调宽期间禁止误选文字 */
+body.am-resizing {
+  user-select: none;
+  cursor: col-resize !important;
+}

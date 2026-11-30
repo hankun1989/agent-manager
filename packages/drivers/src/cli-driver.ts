@@ -145,6 +145,7 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
       let content = '';
       let thinking = '';
       let lastSnapshot = '';
+      let accumulatedSnapshots = '';
       let rawStdoutFallback = '';
       let stderrBuf = '';
       let stdoutLineBuf = '';
@@ -161,8 +162,13 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
           reject(err);
           return;
         }
-        // 优先使用结构化流内容 / 快照，否则优雅回退到清洗后的纯文本 stdout
-        const finalContent = (content.trim() || lastSnapshot.trim() || stripAnsi(rawStdoutFallback).trim());
+        // 优先使用结构化流内容 / 多段快照拼接，否则优雅回退到清洗后的纯文本 stdout
+        const finalContent = (
+          content.trim() ||
+          accumulatedSnapshots.trim() ||
+          lastSnapshot.trim() ||
+          stripAnsi(rawStdoutFallback).trim()
+        );
         const resolvedContent =
           finalContent || (stderrBuf.trim() ? `[无正文输出，stderr 摘要]\n${stripAnsi(stderrBuf).trim()}` : '');
         resolve({
@@ -227,13 +233,20 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
           onDelta?.({ contentDelta: parsed.contentDelta });
         }
         if (parsed.finalSnapshot) {
-          // 若此前没有收到流式正文增量，则把 snapshot 推送给前端
+          // 支持渐进式同段快照与多轮工具调用间的多段独立消息拼接（如 Codex 前言 + 最终结论）
           if (!content.trim() && parsed.finalSnapshot !== lastSnapshot) {
-            const deltaText = parsed.finalSnapshot.startsWith(lastSnapshot)
-              ? parsed.finalSnapshot.slice(lastSnapshot.length)
-              : parsed.finalSnapshot;
-            if (deltaText) {
+            if (lastSnapshot && parsed.finalSnapshot.startsWith(lastSnapshot)) {
+              const deltaText = parsed.finalSnapshot.slice(lastSnapshot.length);
+              if (deltaText) onDelta?.({ contentDelta: deltaText });
+              accumulatedSnapshots = accumulatedSnapshots
+                ? accumulatedSnapshots.slice(0, accumulatedSnapshots.length - lastSnapshot.length) +
+                  parsed.finalSnapshot
+                : parsed.finalSnapshot;
+            } else {
+              const prefix = accumulatedSnapshots ? '\n\n' : '';
+              const deltaText = `${prefix}${parsed.finalSnapshot}`;
               onDelta?.({ contentDelta: deltaText });
+              accumulatedSnapshots += deltaText;
             }
           }
           lastSnapshot = parsed.finalSnapshot;

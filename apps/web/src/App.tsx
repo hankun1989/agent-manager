@@ -6,12 +6,14 @@ import type {
   CollaborationPlan,
   MemoryEntry,
   Room,
+  RoomActivityItem,
   RoomGitStatus,
   RoomStatus,
   RoutineTask,
   UsageSummary,
 } from '@am/shared';
 import {
+  Activity,
   BarChart3,
   Brain,
   CalendarClock,
@@ -19,6 +21,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Columns2,
   Copy,
   FileText,
   FolderOpen,
@@ -29,6 +32,8 @@ import {
   Link2,
   Loader2,
   MessageSquarePlus,
+  PanelLeft,
+  PanelRight,
   Paperclip,
   Pause,
   Play,
@@ -96,6 +101,51 @@ const EMPTY_USAGE: UsageSummary = {
   byAgent: [],
 };
 
+const DEFAULT_LEFT_WIDTH = 268;
+const DEFAULT_RIGHT_WIDTH = 336;
+
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function readStoredNum(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const num = Number(window.localStorage.getItem(key));
+    if (Number.isFinite(num) && num >= min && num <= max) return num;
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function formatElapsed(startedIso?: string, nowMs = Date.now()): string {
+  if (!startedIso) return '0s';
+  const sec = Math.max(0, Math.floor((nowMs - new Date(startedIso).getTime()) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m${String(s).padStart(2, '0')}s`;
+}
+
+function extractLatestThoughtLine(thinking?: string): string {
+  if (!thinking) return '';
+  const lines = thinking
+    .split('\n')
+    .map((l) => l.replace(/[*`#>]+/g, '').trim())
+    .filter(Boolean);
+  const last = lines[lines.length - 1] ?? '';
+  if (!last) return '';
+  const cleaned = last.replace(/\/bin\/(?:z?sh|bash)\s+-l?c\s+['"]?(.*?)['"]?$/, '$1').trim();
+  return cleaned.length > 76 ? `${cleaned.slice(0, 74)}…` : cleaned;
+}
+
 export function App() {
   const [agents, setAgents] = useState<AgentConfig[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
@@ -104,12 +154,26 @@ export function App() {
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
+  const [roomActivities, setRoomActivities] = useState<RoomActivityItem[]>([]);
   const [roomUsage, setRoomUsage] = useState<UsageSummary>(EMPTY_USAGE);
   const [globalUsage, setGlobalUsage] = useState<UsageSummary>({ ...EMPTY_USAGE, scope: 'global' });
   const [gitStatus, setGitStatus] = useState<RoomGitStatus | null>(null);
   const [gitLoading, setGitLoading] = useState(false);
   const [gitNotice, setGitNotice] = useState<string | null>(null);
   const [defaultWorkspaceDir, setDefaultWorkspaceDir] = useState('');
+
+  // 三栏自由收起/弹出 + 鼠标拖拽宽度（持久化到 localStorage）
+  const [showLeftPane, setShowLeftPane] = useState(() => readStoredBool('am.pane.left', true));
+  const [showCenterPane, setShowCenterPane] = useState(() => readStoredBool('am.pane.center', true));
+  const [showRightPane, setShowRightPane] = useState(() => readStoredBool('am.pane.right', true));
+  const [leftWidth, setLeftWidth] = useState(() =>
+    readStoredNum('am.pane.leftW', DEFAULT_LEFT_WIDTH, 200, 460),
+  );
+  const [rightWidth, setRightWidth] = useState(() =>
+    readStoredNum('am.pane.rightW', DEFAULT_RIGHT_WIDTH, 240, 620),
+  );
+  const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [showRegistry, setShowRegistry] = useState(false);
   const [showCreateRoom, setShowCreateRoom] = useState(false);
@@ -188,6 +252,7 @@ export function App() {
     setMessages(detail.messages);
     setArtifacts(detail.artifacts);
     setRoomUsage(detail.usage);
+    setRoomActivities(detail.activities ?? []);
     setRooms((prev) => prev.map((r) => (r.id === detail.room.id ? detail.room : r)));
   }, []);
 
@@ -204,6 +269,7 @@ export function App() {
     } else {
       setMessages([]);
       setArtifacts([]);
+      setRoomActivities([]);
       setRoomUsage(EMPTY_USAGE);
       setGitStatus(null);
     }
@@ -234,6 +300,12 @@ export function App() {
         setRooms((prev) => prev.filter((r) => r.id !== evt.roomId));
         if (activeRoomIdRef.current === evt.roomId) {
           setActiveRoomId(null);
+        }
+        return;
+      }
+      if (evt.type === 'room:activity') {
+        if (evt.roomId === activeRoomIdRef.current) {
+          setRoomActivities(evt.activities);
         }
         return;
       }
@@ -327,6 +399,120 @@ export function App() {
     () => rooms.find((r) => r.id === activeRoomId) ?? null,
     [rooms, activeRoomId],
   );
+
+  // 持久化三栏显隐与自由宽度设置
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('am.pane.left', String(showLeftPane));
+      window.localStorage.setItem('am.pane.center', String(showCenterPane));
+      window.localStorage.setItem('am.pane.right', String(showRightPane));
+      window.localStorage.setItem('am.pane.leftW', String(leftWidth));
+      window.localStorage.setItem('am.pane.rightW', String(rightWidth));
+    } catch {
+      // ignore
+    }
+  }, [showLeftPane, showCenterPane, showRightPane, leftWidth, rightWidth]);
+
+  /** 切换任意一栏显隐，同时保护至少保留 1 个可见窗口不至于白屏 */
+  const togglePane = useCallback(
+    (which: 'left' | 'center' | 'right') => {
+      if (which === 'left') {
+        if (showLeftPane && !showCenterPane && !showRightPane) {
+          setShowCenterPane(true);
+        }
+        setShowLeftPane((v) => !v);
+        return;
+      }
+      if (which === 'center') {
+        if (showCenterPane && !showLeftPane && !showRightPane) {
+          setShowRightPane(true);
+        }
+        setShowCenterPane((v) => !v);
+        return;
+      }
+      if (showRightPane && !showLeftPane && !showCenterPane) {
+        setShowCenterPane(true);
+      }
+      setShowRightPane((v) => !v);
+    },
+    [showLeftPane, showCenterPane, showRightPane],
+  );
+
+  // 键盘快捷键：⌘B 切换左栏、⌘M 切换中栏、⌘J 或 ⌘\ 切换右栏
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'b') {
+        e.preventDefault();
+        togglePane('left');
+      } else if (k === 'j' || e.key === '\\') {
+        e.preventDefault();
+        togglePane('right');
+      } else if (k === 'm') {
+        // 避免与部分输入冲突，仅在非输入框聚焦时响应 ⌘M
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          e.preventDefault();
+          togglePane('center');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [togglePane]);
+
+  /** 鼠标拖拽左右分割线调整面板宽度 */
+  const startResize = useCallback(
+    (side: 'left' | 'right', e: React.MouseEvent) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startLeft = leftWidth;
+      const startRight = rightWidth;
+      setResizingSide(side);
+      document.body.classList.add('am-resizing');
+
+      const onMove = (ev: MouseEvent) => {
+        const dx = ev.clientX - startX;
+        if (side === 'left') {
+          const maxLeft = Math.max(240, Math.min(460, window.innerWidth - 300));
+          setLeftWidth(Math.max(200, Math.min(maxLeft, startLeft + dx)));
+        } else {
+          const reservedLeft = showLeftPane ? leftWidth : 0;
+          const maxRight = Math.max(260, Math.min(620, window.innerWidth - reservedLeft - 300));
+          setRightWidth(Math.max(240, Math.min(maxRight, startRight - dx)));
+        }
+      };
+
+      const onUp = () => {
+        setResizingSide(null);
+        document.body.classList.remove('am-resizing');
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [leftWidth, rightWidth, showLeftPane],
+  );
+
+  // 当存在活跃任务或流式思考时，每秒跳动刷新耗时秒表；空闲时不消耗任何 CPU
+  const hasLiveWork = useMemo(
+    () =>
+      roomActivities.length > 0 ||
+      activeRoom?.status === 'negotiating' ||
+      activeRoom?.status === 'executing' ||
+      messages.some((m) => Boolean(m.metadata?.streaming)),
+    [roomActivities.length, activeRoom?.status, messages],
+  );
+
+  useEffect(() => {
+    if (!hasLiveWork) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasLiveWork]);
 
   const enabledAgents = useMemo(() => agents.filter((a) => a.enabled), [agents]);
 
@@ -548,25 +734,78 @@ export function App() {
     setTimeout(() => setCopiedId(null), 1500);
   };
 
+  const isMac = window.amDesktop?.platform === 'darwin';
+
+  /** 右上角仿 Antigravity 风格的三窗口独立显隐切换按钮组 */
+  const renderPaneToggles = () => (
+    <div className="flex items-center gap-0.5 rounded-xl border border-[#E5D9C9] bg-[#FAF5EC] p-0.5 shadow-2xs">
+      <button
+        type="button"
+        onClick={() => togglePane('left')}
+        title={`${showLeftPane ? '隐藏' : '弹出'}左栏：房间与成员 (⌘B)`}
+        className={`rounded-lg p-1.5 transition ${
+          showLeftPane
+            ? 'bg-white text-[#C85A2B] shadow-2xs'
+            : 'text-[#8C7767] hover:bg-white/60 hover:text-[#3A2B20]'
+        }`}
+      >
+        <PanelLeft className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => togglePane('center')}
+        title={`${showCenterPane ? '隐藏' : '弹出'}中栏：群聊对话主窗口 (⌘M)`}
+        className={`rounded-lg p-1.5 transition ${
+          showCenterPane
+            ? 'bg-white text-[#C85A2B] shadow-2xs'
+            : 'text-[#8C7767] hover:bg-white/60 hover:text-[#3A2B20]'
+        }`}
+      >
+        <Columns2 className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => togglePane('right')}
+        title={`${showRightPane ? '隐藏' : '弹出'}右栏：流程 / 产物 / Git / 用量 (⌘J)`}
+        className={`rounded-lg p-1.5 transition ${
+          showRightPane
+            ? 'bg-white text-[#C85A2B] shadow-2xs'
+            : 'text-[#8C7767] hover:bg-white/60 hover:text-[#3A2B20]'
+        }`}
+      >
+        <PanelRight className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#FAF6F0] text-[#2F241D]">
-      {/* ==================== 左栏：温润原木燕麦侧边栏 ==================== */}
-      <aside className="flex w-68 shrink-0 flex-col border-r border-[#E6DBCD] bg-[#F4EDE2]">
-        {/* Brand */}
-        <div
-          className={`am-drag-region flex items-center justify-between border-b border-[#E6DBCD] px-4 py-3.5 ${
-            window.amDesktop?.platform === 'darwin' ? 'pt-9' : ''
+      {/* ==================== 左栏：温润原木燕麦侧边栏（支持一键隐藏/弹出与拖拽宽度） ==================== */}
+      {showLeftPane && (
+        <aside
+          style={showCenterPane || showRightPane ? { width: `${leftWidth}px` } : undefined}
+          className={`flex flex-col border-r border-[#E6DBCD] bg-[#F4EDE2] ${
+            showCenterPane || showRightPane ? 'shrink-0' : 'min-w-0 flex-1'
           }`}
         >
-          <div className="flex items-center gap-2.5">
-            <img
-              src="/am-logo.png"
-              alt="Agent Manager Logo"
-              className="h-10 w-10 rounded-2xl border border-[#E5D7C6] bg-white object-cover shadow-md shadow-[#D96B38]/15"
-            />
-            <div className="text-base font-bold tracking-tight text-[#2E221B]">Agent Manager</div>
+          {/* Brand */}
+          <div
+            className={`am-drag-region flex items-center justify-between border-b border-[#E6DBCD] px-4 py-3.5 ${
+              isMac ? 'pt-9' : ''
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <img
+                src="/am-logo.png"
+                alt="Agent Manager Logo"
+                className="h-9 w-9 shrink-0 rounded-2xl border border-[#E5D7C6] bg-white object-cover shadow-md shadow-[#D96B38]/15"
+              />
+              <div className="truncate text-base font-bold tracking-tight text-[#2E221B]">
+                Agent Manager
+              </div>
+            </div>
+            {!showCenterPane && !showRightPane && renderPaneToggles()}
           </div>
-        </div>
 
         {/* 主操作按钮组 */}
         <div className="space-y-2 p-3">
@@ -747,8 +986,28 @@ export function App() {
           </div>
         </div>
       </aside>
+      )}
 
-      {/* ==================== 中栏：阳光奶白群聊客厅（支持全窗口拖放文件/照片/表格/文件夹） ==================== */}
+      {/* 左栏与右侧内容之间的自由拖拽分割条（双击恢复默认宽度） */}
+      {showLeftPane && (showCenterPane || showRightPane) && (
+        <div
+          onMouseDown={(e) => startResize('left', e)}
+          onDoubleClick={() => setLeftWidth(DEFAULT_LEFT_WIDTH)}
+          title="左右拖动调节左栏宽度（双击恢复默认）"
+          className="group relative z-20 -mx-1 w-2 shrink-0 cursor-col-resize select-none"
+        >
+          <div
+            className={`mx-auto h-full w-0.5 transition ${
+              resizingSide === 'left'
+                ? 'bg-[#E07A48]'
+                : 'bg-transparent group-hover:bg-[#E07A48]/65'
+            }`}
+          />
+        </div>
+      )}
+
+      {/* ==================== 中栏：阳光奶白群聊客厅（支持一键隐藏/弹出 + 全窗口拖放） ==================== */}
+      {showCenterPane && (
       <main
         onDragEnter={(e) => {
           if (!activeRoom) return;
@@ -802,7 +1061,16 @@ export function App() {
           }}
         />
         {!activeRoom ? (
-          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+          <>
+            <header
+              className={`am-drag-region flex items-center justify-between border-b border-[#EAE0D3]/70 bg-white/60 px-5 py-2.5 ${
+                isMac && !showLeftPane ? 'pl-21' : ''
+              }`}
+            >
+              <div className="text-xs font-medium text-[#8C7767]">Agent Manager 工作台</div>
+              {renderPaneToggles()}
+            </header>
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
             <img
               src="/am-logo.png"
               alt="Agent Manager Logo"
@@ -849,11 +1117,16 @@ export function App() {
                 <Settings2 className="h-4 w-4 text-[#D96B38]" /> 管理成员 ({enabledAgents.length})
               </button>
             </div>
-          </div>
+            </div>
+          </>
         ) : (
           <>
             {/* 顶部群 Header */}
-            <header className="am-drag-region flex flex-wrap items-center justify-between gap-3 border-b border-[#EAE0D3] bg-white/85 px-5 py-3 backdrop-blur-xs">
+            <header
+              className={`am-drag-region flex flex-wrap items-center justify-between gap-3 border-b border-[#EAE0D3] bg-white/85 px-5 py-3 backdrop-blur-xs ${
+                isMac && !showLeftPane ? 'pl-21' : ''
+              }`}
+            >
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="truncate text-sm font-bold text-[#2E221B]">{activeRoom.title}</h2>
@@ -928,6 +1201,8 @@ export function App() {
                     <RefreshCw className="h-3.5 w-3.5" /> 重新商量分工
                   </button>
                 )}
+
+                {renderPaneToggles()}
               </div>
             </header>
 
@@ -1007,19 +1282,36 @@ export function App() {
                   const agent = agentById.get(msg.senderId);
                   const isThinkingOpen = Boolean(expandedThinking[msg.id]);
                   const isErrBubble = msg.kind === 'error';
-                  const isStreamingEmpty =
-                    !msg.content &&
-                    !isErrBubble &&
-                    (activeRoom.status === 'negotiating' || activeRoom.status === 'executing');
+                  const msgActivity = roomActivities.find((a) => a.messageId === msg.id);
+                  const isMsgStreaming =
+                    !isErrBubble && (Boolean(msg.metadata?.streaming) || Boolean(msgActivity));
+                  const startedIso = String(
+                    msgActivity?.startedAt ?? msg.metadata?.startedAt ?? msg.createdAt,
+                  );
+                  const elapsedLabel = formatElapsed(startedIso, nowMs);
+                  const finishedDurationMs =
+                    typeof msg.metadata?.durationMs === 'number' ? msg.metadata.durationMs : undefined;
+                  const liveDetail =
+                    msgActivity?.detail ||
+                    extractLatestThoughtLine(msg.thinking) ||
+                    '正在唤醒进程并梳理上下文…';
 
                   return (
                     <div key={msg.id} className="flex items-start gap-3">
-                      <AgentAvatar agent={agent} nameFallback={msg.senderName} size="md" />
                       <div
-                        className={`min-w-0 flex-1 rounded-3xl rounded-tl-md border px-4 py-3 shadow-[0_2px_10px_rgba(120,85,50,0.05)] ${
+                        className={`relative shrink-0 rounded-2xl transition ${
+                          isMsgStreaming ? 'ring-2 ring-[#E07A48]/45 animate-pulse' : ''
+                        }`}
+                      >
+                        <AgentAvatar agent={agent} nameFallback={msg.senderName} size="md" />
+                      </div>
+                      <div
+                        className={`min-w-0 flex-1 rounded-3xl rounded-tl-md border px-4 py-3 shadow-[0_2px_10px_rgba(120,85,50,0.05)] transition ${
                           isErrBubble
                             ? 'border-[#F3C8C8] bg-[#FFF6F6]'
-                            : 'border-[#EAE0D3] bg-white'
+                            : isMsgStreaming
+                              ? 'border-[#E07A48]/55 bg-white ring-1 ring-[#F4C9A8]/55'
+                              : 'border-[#EAE0D3] bg-white'
                         }`}
                       >
                         <div className="mb-1.5 flex flex-wrap items-center gap-2">
@@ -1029,6 +1321,16 @@ export function App() {
                               {msg.roleBadge}
                             </span>
                           )}
+                          {isMsgStreaming ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-[#F0C8A8] bg-[#FFF4EB] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              正在工作 · {elapsedLabel}
+                            </span>
+                          ) : finishedDurationMs ? (
+                            <span className="rounded-full bg-[#F4ECE0] px-2 py-0.5 text-[10px] text-[#7A6555]">
+                              耗时 {(finishedDurationMs / 1000).toFixed(1)}s
+                            </span>
+                          ) : null}
                           <span className="text-[10px] text-[#A28F80]">
                             {new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
                               hour: '2-digit',
@@ -1038,9 +1340,10 @@ export function App() {
                           </span>
                         </div>
 
-                        {msg.thinking && (
+                        {(Boolean(msg.thinking) || isMsgStreaming) && (
                           <div className="mb-2.5 overflow-hidden rounded-xl border border-[#EDE2D3] bg-[#FAF6F0]">
                             <button
+                              type="button"
                               onClick={() =>
                                 setExpandedThinking((prev) => ({
                                   ...prev,
@@ -1049,14 +1352,22 @@ export function App() {
                               }
                               className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] font-medium text-[#7A6555] hover:text-[#2E221B]"
                             >
-                              {isThinkingOpen ? (
-                                <ChevronDown className="h-3.5 w-3.5" />
+                              {isMsgStreaming ? (
+                                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E07A48]" />
+                              ) : isThinkingOpen ? (
+                                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
                               ) : (
-                                <ChevronRight className="h-3.5 w-3.5" />
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                               )}
-                              思考与工具执行过程
+                              <span className="shrink-0">思考与工具执行过程</span>
+                              {!isThinkingOpen && (
+                                <span className="ml-1 truncate font-mono text-[10px] font-normal text-[#8C7767]">
+                                  · {liveDetail}
+                                </span>
+                              )}
                             </button>
-                            {isThinkingOpen && (
+                            {isMsgStreaming && <div className="am-shimmer-bar h-0.5 w-full" />}
+                            {isThinkingOpen && msg.thinking && (
                               <pre className="max-h-56 overflow-y-auto border-t border-[#EDE2D3] px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-[#6E5B4D]">
                                 {msg.thinking}
                               </pre>
@@ -1064,15 +1375,30 @@ export function App() {
                           </div>
                         )}
 
-                        {isStreamingEmpty ? (
-                          <div className="flex items-center gap-2 text-xs text-[#8C7767]">
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E07A48]" />
-                            正在认真思考并组织回复…
+                        {!msg.content && isMsgStreaming ? (
+                          <div className="flex items-center gap-2 text-xs text-[#6E5B4D]">
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E07A48]" />
+                            <span className="truncate">{liveDetail}</span>
                           </div>
                         ) : (
-                          <div className={`am-markdown ${isErrBubble ? 'text-[#B83B3B]' : ''}`}>
-                            <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
-                          </div>
+                          <>
+                            <div className={`am-markdown ${isErrBubble ? 'text-[#B83B3B]' : ''}`}>
+                              <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
+                            </div>
+                            {isMsgStreaming && Boolean(msg.content.trim()) && (
+                              <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#F2D9C2] bg-[#FFF8F2] px-3 py-1.5 text-[11px] text-[#8C5B38]">
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#E07A48]" />
+                                  <span className="truncate">
+                                    <strong>{msg.senderName}</strong> 正在继续执行：{liveDetail}
+                                  </span>
+                                </span>
+                                <span className="shrink-0 font-mono text-[10px] text-[#B86A14]">
+                                  {elapsedLabel}
+                                </span>
+                              </div>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
@@ -1081,6 +1407,58 @@ export function App() {
                 <div ref={chatBottomRef} />
               </div>
             </div>
+
+            {/* 全局实时工作实况条（像 Antigravity 窗口一样实时展示谁在干什么、耗时多久，绝不让人误以为卡死） */}
+            {(roomActivities.length > 0 ||
+              activeRoom.status === 'negotiating' ||
+              activeRoom.status === 'executing') && (
+              <div className="border-t border-[#F0D6BE] bg-gradient-to-r from-[#FFF7EF] via-[#FCF9F4] to-[#F3FBF6]">
+                <div className="am-shimmer-bar h-0.5 w-full" />
+                <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-5 py-2 text-xs">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {roomActivities.length > 0 ? (
+                      roomActivities.map((act) => {
+                        const actAgent = agentById.get(act.agentId);
+                        return (
+                          <div key={act.key} className="flex min-w-0 items-center gap-2">
+                            <Activity className="h-3.5 w-3.5 shrink-0 animate-pulse text-[#E07A48]" />
+                            <AgentAvatar agent={actAgent} nameFallback={act.agentName} size="xs" />
+                            <span className="shrink-0 font-bold text-[#2E221B]">{act.agentName}</span>
+                            <span className="shrink-0 rounded-md bg-[#FFEAD8] px-1.5 py-0.5 text-[10px] font-semibold text-[#BF5322]">
+                              {act.stageLabel}
+                            </span>
+                            <span className="truncate font-mono text-[11px] text-[#6E5B4D]">
+                              {act.detail}
+                            </span>
+                            <span className="ml-auto shrink-0 rounded-full bg-white/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#35855E] ring-1 ring-[#D9EADF]">
+                              {formatElapsed(act.startedAt, nowMs)}
+                            </span>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div className="flex items-center gap-2 text-[#6E5B4D]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E07A48]" />
+                        <span>
+                          {activeRoom.status === 'negotiating'
+                            ? '正在调度群成员汇总协商结论…'
+                            : '正在衔接下一协作步骤…'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  {(activeRoom.status === 'negotiating' || activeRoom.status === 'executing') && (
+                    <button
+                      type="button"
+                      onClick={() => void api.pauseRoom(activeRoom.id)}
+                      className="shrink-0 rounded-xl border border-[#F0C8A8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#C85A2B] hover:bg-[#FFF0E3]"
+                    >
+                      暂停
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* 底部群聊输入框（支持拖放文件/照片/表格/文件夹、粘贴截图、引用本机路径） */}
             <div className="border-t border-[#EAE0D3] bg-white/90 px-5 py-3">
@@ -1312,10 +1690,40 @@ export function App() {
           </>
         )}
       </main>
+      )}
 
-      {/* ==================== 右栏：温暖信息侧板 ==================== */}
-      <aside className="hidden w-84 shrink-0 flex-col border-l border-[#E6DBCD] bg-[#F4EDE2] lg:flex">
-        <div className="grid grid-cols-4 gap-1 border-b border-[#E6DBCD] p-2 text-[11px]">
+      {/* 中栏与右栏之间的自由拖拽分割条（双击恢复默认宽度） */}
+      {showCenterPane && showRightPane && (
+        <div
+          onMouseDown={(e) => startResize('right', e)}
+          onDoubleClick={() => setRightWidth(DEFAULT_RIGHT_WIDTH)}
+          title="左右拖动调节右栏宽度（双击恢复默认）"
+          className="group relative z-20 -mx-1 w-2 shrink-0 cursor-col-resize select-none"
+        >
+          <div
+            className={`mx-auto h-full w-0.5 transition ${
+              resizingSide === 'right'
+                ? 'bg-[#E07A48]'
+                : 'bg-transparent group-hover:bg-[#E07A48]/65'
+            }`}
+          />
+        </div>
+      )}
+
+      {/* ==================== 右栏：温暖信息侧板（支持一键隐藏/弹出与自由拖拽宽度） ==================== */}
+      {showRightPane && (
+      <aside
+        style={showCenterPane ? { width: `${rightWidth}px` } : undefined}
+        className={`flex flex-col border-l border-[#E6DBCD] bg-[#F4EDE2] ${
+          showCenterPane ? 'shrink-0' : 'min-w-0 flex-1'
+        }`}
+      >
+        <div
+          className={`am-drag-region flex items-center gap-1.5 border-b border-[#E6DBCD] p-2 text-[11px] ${
+            isMac && !showLeftPane && !showCenterPane ? 'pl-21' : ''
+          }`}
+        >
+          <div className="grid min-w-0 flex-1 grid-cols-4 gap-1">
           <button
             onClick={() => setRightTab('workflow')}
             className={`flex items-center justify-center gap-1 rounded-xl py-1.5 font-medium transition ${
@@ -1356,6 +1764,8 @@ export function App() {
           >
             <BarChart3 className="h-3 w-3" /> 用量
           </button>
+          </div>
+          {!showCenterPane && renderPaneToggles()}
         </div>
 
         <div className="flex-1 overflow-y-auto p-3.5">
@@ -1379,17 +1789,29 @@ export function App() {
                 <div className="space-y-2">
                   {activeMembers.map((m) => {
                     const role = activeRoom.plan?.roles.find((r) => r.agentId === m.id);
+                    const memberAct = roomActivities.find((a) => a.agentId === m.id);
                     return (
                       <div
                         key={m.id}
-                        className="group rounded-2xl border border-[#EAE0D3] bg-white p-3 text-xs shadow-2xs"
+                        className={`group overflow-hidden rounded-2xl border p-3 text-xs shadow-2xs transition ${
+                          memberAct
+                            ? 'border-[#3F8E68]/65 bg-[#F4FCF7] ring-1 ring-[#BCE2CE]'
+                            : 'border-[#EAE0D3] bg-white'
+                        }`}
                       >
                         <div className="flex items-center gap-2">
                           <AgentAvatar agent={m} size="sm" />
                           <span className="font-semibold text-[#2E221B]">{m.name}</span>
-                          <span className="ml-auto rounded-lg bg-[#FFF0E3] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
-                            {role ? role.roleTitle : '待商定角色'}
-                          </span>
+                          {memberAct ? (
+                            <span className="ml-auto inline-flex items-center gap-1 rounded-lg bg-[#E4F7EC] px-2 py-0.5 text-[10px] font-semibold text-[#266B4C]">
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              工作中 · {formatElapsed(memberAct.startedAt, nowMs)}
+                            </span>
+                          ) : (
+                            <span className="ml-auto rounded-lg bg-[#FFF0E3] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
+                              {role ? role.roleTitle : '待商定角色'}
+                            </span>
+                          )}
                           {activeMembers.length > 1 && (
                             <button
                               type="button"
@@ -1405,6 +1827,11 @@ export function App() {
                         <p className="mt-1.5 text-[11px] leading-relaxed text-[#6E5B4D]">
                           {role ? role.responsibilities : m.capabilities.summary}
                         </p>
+                        {memberAct && (
+                          <div className="mt-2 truncate rounded-lg bg-white/90 px-2 py-1 font-mono text-[10px] text-[#2F7A57] ring-1 ring-[#D4ECE0]">
+                            ▸ {memberAct.detail}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1449,7 +1876,7 @@ export function App() {
                       return (
                         <div
                           key={s.id}
-                          className={`rounded-2xl border p-3 text-xs ${
+                          className={`overflow-hidden rounded-2xl border p-3 text-xs ${
                             s.status === 'running'
                               ? 'border-[#9AD4B8] bg-[#EFFAF4]'
                               : s.status === 'done'
@@ -1462,7 +1889,10 @@ export function App() {
                               {s.order}. {s.title}
                             </span>
                             {s.status === 'running' && (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#35855E]" />
+                              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] font-semibold text-[#2B7351]">
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#35855E]" />
+                                {formatElapsed(s.startedAt, nowMs)}
+                              </span>
                             )}
                             {s.status === 'done' && (
                               <CheckCircle2 className="h-3.5 w-3.5 text-[#35855E]" />
@@ -1479,6 +1909,7 @@ export function App() {
                               </span>
                             )}
                           </div>
+                          {s.status === 'running' && <div className="am-shimmer-bar mt-2 h-1 w-full rounded-full" />}
                         </div>
                       );
                     })}
@@ -1657,6 +2088,7 @@ export function App() {
           )}
         </div>
       </aside>
+      )}
 
       {/* 弹窗组 */}
       {showRegistry && (

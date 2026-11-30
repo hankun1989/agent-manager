@@ -86,7 +86,11 @@ export function parseCodexJsonlLine(line: string): ParsedLineDelta {
 
   const type = String(evt.type ?? '');
 
-  // Codex v0.x item.completed / item.updated 事件
+  if (type === 'turn.started') {
+    return { thinkingDelta: '[思考中] 正在分析上下文并规划执行步骤…\n', recognized: true };
+  }
+
+  // Codex v0.x item.completed / item.updated / item.started 事件
   if (type === 'item.completed' || type === 'item.updated' || type === 'item.started') {
     const item = evt.item as Record<string, unknown> | undefined;
     if (!item) return { recognized: true };
@@ -101,6 +105,9 @@ export function parseCodexJsonlLine(line: string): ParsedLineDelta {
     }
 
     if (itemType === 'reasoning') {
+      if (type === 'item.started') {
+        return { thinkingDelta: '[深度思考] 正在推演方案细节…\n', recognized: true };
+      }
       const text = extractTextField(item.text ?? item.summary ?? item.content);
       if (text && type === 'item.completed') {
         return { thinkingDelta: `${text}\n`, recognized: true };
@@ -108,12 +115,29 @@ export function parseCodexJsonlLine(line: string): ParsedLineDelta {
       return { recognized: true };
     }
 
-    if (itemType === 'command_execution' && type === 'item.started') {
+    if (itemType === 'command_execution') {
       const cmd = typeof item.command === 'string' ? item.command : '';
-      if (cmd) {
+      if (type === 'item.started' && cmd) {
         return { thinkingDelta: `[执行命令] ${cmd}\n`, recognized: true };
       }
+      if (type === 'item.completed') {
+        const code = item.exit_code ?? 0;
+        return { thinkingDelta: `[命令完成] 退出码 ${String(code)}\n`, recognized: true };
+      }
       return { recognized: true };
+    }
+
+    if (itemType === 'file_change' && (type === 'item.started' || type === 'item.completed')) {
+      return {
+        thinkingDelta:
+          type === 'item.started' ? '[修改文件] 正在写入工作区文件变更…\n' : '[修改完成] 工作区文件已更新\n',
+        recognized: true,
+      };
+    }
+
+    if ((itemType === 'mcp_tool_call' || itemType === 'tool_call') && type === 'item.started') {
+      const toolName = String(item.tool ?? item.name ?? '外部工具');
+      return { thinkingDelta: `[调用工具] ${toolName}\n`, recognized: true };
     }
 
     return { recognized: true };

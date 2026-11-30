@@ -355,10 +355,27 @@ export interface UsageSummary {
   byAgent: AgentUsageAggregate[];
 }
 
+/** 房间内正在活跃思考或执行工具的成员实时状态（用于渲染实时工作进度与当前动作反馈） */
+export interface RoomActivityItem {
+  key: string;
+  roomId: string;
+  agentId: string;
+  agentName: string;
+  roleBadge?: string;
+  /** 当前所处阶段，如 "第 1/3 步 · 本机 CLI 现状盘点" */
+  stageLabel: string;
+  /** 当前正在执行的具体动作摘要，如 "执行命令: which grok" */
+  detail: string;
+  messageId?: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
 /** WebSocket 服务端实时推送事件 */
 export type ServerEvent =
   | { type: 'room:updated'; room: Room }
   | { type: 'room:deleted'; roomId: string }
+  | { type: 'room:activity'; roomId: string; activities: RoomActivityItem[] }
   | { type: 'message:created'; message: ChatMessage }
   | {
       type: 'message:delta';

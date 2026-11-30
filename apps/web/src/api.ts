@@ -8,6 +8,7 @@ import type {
   DiscoveredCliCandidate,
   MemoryEntry,
   Room,
+  RoomActivityItem,
   RoomGitStatus,
   RoutineTask,
   ServerEvent,
@@ -93,6 +94,7 @@ export const api = {
       artifacts: ArtifactItem[];
       usage: UsageSummary;
       running: boolean;
+      activities: RoomActivityItem[];
     }>(`/api/rooms/${id}`),
   deleteRoom: (id: string) => request<{ deleted: boolean }>(`/api/rooms/${id}`, { method: 'DELETE' }),
   getRoomGit: (id: string) => request<{ git: RoomGitStatus }>(`/api/rooms/${id}/git`),

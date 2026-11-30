@@ -451,19 +451,26 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
   app.get<{ Params: { id: string } }>('/api/rooms/:id', async (req, reply) => {
     const room = db.getRoom(req.params.id);
     if (!room) return reply.code(404).send({ error: '任务群不存在' });
-    const messages = db.listMessages(room.id);
-    for (const m of messages) {
+    const running = orchestrator.isRunning(room.id);
+    const activities = orchestrator.getRoomActivities(room.id);
+    const activeMsgIds = new Set(activities.map((a) => a.messageId).filter(Boolean));
+    const messages = db.listMessages(room.id).map((m) => {
       const list = m.metadata?.attachments as AttachmentItem[] | undefined;
       if (Array.isArray(list)) {
         for (const att of list) attachments.registerPreview(att);
       }
-    }
+      if (m.metadata?.streaming && (!running || !activeMsgIds.has(m.id))) {
+        return { ...m, metadata: { ...m.metadata, streaming: false } };
+      }
+      return m;
+    });
     return {
       room,
       messages,
       artifacts: db.listArtifacts(room.id),
       usage: db.getRoomUsageSummary(room.id),
-      running: orchestrator.isRunning(room.id),
+      running,
+      activities,
     };
   });
 
