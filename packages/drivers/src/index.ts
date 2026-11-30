@@ -9,6 +9,7 @@ export * from './parsers.js';
 export * from './cli-driver.js';
 export * from './acp-driver.js';
 export * from './presets.js';
+export * from './model-discovery.js';
 
 /**
  * 统一执行入口：按成员配置的协议自动路由至 Headless CLI 或 ACP 驱动

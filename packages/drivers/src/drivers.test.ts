@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import type { AgentConfig } from '@am/shared';
 import {
   buildCliArgs,
   closeAcpSessionsByPrefix,
+  discoverAgentModelCatalog,
   extractUsageObject,
+  parseAcpSessionMeta,
   parseCodexJsonlLine,
   parseMuseJsonlLine,
   runAcpDriver,
@@ -286,5 +291,206 @@ test('runCliDriver handles pre-aborted signal without TDZ error and rejects non-
       }),
     /退出码 2/,
   );
+});
+
+test('discoverAgentModelCatalog parses Codex models_cache.json + config.toml and ACP configOptions', async () => {
+  const tmpCodexHome = await fs.mkdtemp(path.join(os.tmpdir(), 'am-codex-home-'));
+  try {
+    await fs.writeFile(
+      path.join(tmpCodexHome, 'config.toml'),
+      'model = "gpt-6.2-astra"\nmodel_reasoning_effort = "high"\n[projects."/tmp"]\ntrust_level = "trusted"\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(tmpCodexHome, 'models_cache.json'),
+      JSON.stringify({
+        models: [
+          {
+            slug: 'gpt-6.2-sol',
+            display_name: 'GPT-6.2 Sol',
+            visibility: 'list',
+            default_reasoning_level: 'xhigh',
+            supported_reasoning_levels: [{ effort: 'medium' }, { effort: 'high' }, { effort: 'xhigh' }],
+          },
+          {
+            slug: 'gpt-6.2-astra',
+            display_name: 'GPT-6.2 Astra',
+            visibility: 'list',
+            default_reasoning_level: 'high',
+            supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }, { effort: 'max' }],
+          },
+          {
+            slug: 'internal-hidden-model',
+            display_name: 'Hidden',
+            visibility: 'hide',
+          },
+        ],
+      }),
+      'utf8',
+    );
+
+    const codexAgent: AgentConfig = {
+      id: 'agent_codex_catalog_test',
+      name: 'Codex',
+      slug: 'codex',
+      protocol: 'cli',
+      command: '/usr/local/bin/codex',
+      args: ['exec', '{{prompt}}'],
+      env: { CODEX_HOME: tmpCodexHome },
+      promptMode: 'arg',
+      outputParser: 'codex_jsonl',
+      avatarColor: '#10b981',
+      icon: 'CX',
+      capabilities: { summary: 'codex', strengths: [], canEditFiles: true, canRunCommands: true, speedTier: 'balanced' },
+      enabled: true,
+      isBuiltin: true,
+      detected: true,
+      healthStatus: 'ok',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const catalog = await discoverAgentModelCatalog(codexAgent, true);
+    assert.equal(catalog.nativeDefaultModel, 'gpt-6.2-astra');
+    assert.equal(catalog.nativeDefaultEffort, 'high');
+    assert.deepEqual(
+      catalog.models.map((m) => m.id),
+      ['gpt-6.2-sol', 'gpt-6.2-astra'],
+    );
+    assert.deepEqual(catalog.models[1]?.efforts, ['low', 'medium', 'high', 'max']);
+  } finally {
+    await fs.rm(tmpCodexHome, { recursive: true, force: true });
+  }
+
+  const acpMeta = parseAcpSessionMeta({
+    sessionId: 'sess_1',
+    configOptions: [
+      {
+        id: 'model',
+        category: 'model',
+        currentValue: 'gemini-4-carbon',
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        category: 'thought_level',
+        currentValue: 'high',
+        options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+      },
+    ],
+  });
+  assert.equal(acpMeta.currentModelId, 'gemini-4-carbon');
+  assert.equal(acpMeta.currentEffort, 'high');
+  assert.equal(acpMeta.models.length, 2);
+});
+
+test('runAcpDriver switches modelOverride on warm pooled session and restores initialModelId when cleared', async () => {
+  const mockModelAcpServer = `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    let activeModel = 'gemini-4-carbon';
+    let setModelCalls = 0;
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\\n');
+      } else if (msg.method === 'session/new') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            sessionId: 'acp_model_sess',
+            configOptions: [
+              {
+                id: 'model',
+                category: 'model',
+                currentValue: activeModel,
+                options: [
+                  { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+                  { value: 'gemini-4-neon', name: 'Gemini 4 Neon' }
+                ]
+              }
+            ]
+          }
+        }) + '\\n');
+      } else if (msg.method === 'session/set_model') {
+        activeModel = msg.params.modelId;
+        setModelCalls += 1;
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');
+      } else if (msg.method === 'session/prompt') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { update: { sessionUpdate: 'agent_message_chunk', content: { text: activeModel + '#' + setModelCalls } } }
+        }) + '\\n');
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\\n');
+      } else if (msg.id !== undefined) {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');
+      }
+    });
+  `;
+
+  const acpAgent: AgentConfig = {
+    id: 'agent_acp_model_switch',
+    name: 'MockACPModel',
+    slug: 'mock-acp-model',
+    protocol: 'acp',
+    command: process.execPath,
+    args: ['-e', mockModelAcpServer],
+    promptMode: 'acp',
+    outputParser: 'acp_rpc',
+    avatarColor: '#8b5cf6',
+    icon: 'MM',
+    capabilities: { summary: 'mock', strengths: [], canEditFiles: true, canRunCommands: true, speedTier: 'fast' },
+    enabled: true,
+    isBuiltin: false,
+    detected: true,
+    healthStatus: 'ok',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const scopeKey = 'room_model_switch:agent_acp_model_switch:/tmp';
+  try {
+    // 第 1 轮：不传覆盖，使用会话原生默认模型，0 次 set_model
+    const t1 = await runAcpDriver({
+      agent: acpAgent,
+      prompt: 't1',
+      cwd: '/tmp',
+      accessMode: 'read_only',
+      sessionScopeKey: scopeKey,
+    });
+    assert.equal(t1.content, 'gemini-4-carbon#0');
+    assert.equal(t1.effectiveModel, 'gemini-4-carbon');
+
+    // 第 2 轮：临时覆盖为 gemini-4-neon，触发 1 次 set_model
+    const t2 = await runAcpDriver({
+      agent: acpAgent,
+      prompt: 't2',
+      cwd: '/tmp',
+      accessMode: 'read_only',
+      sessionScopeKey: scopeKey,
+      modelOverride: 'gemini-4-neon',
+    });
+    assert.equal(t2.content, 'gemini-4-neon#1');
+    assert.equal(t2.effectiveModel, 'gemini-4-neon');
+
+    // 第 3 轮：取消覆盖（回到自动默认），热会话应自动切回初始模型 gemini-4-carbon
+    const t3 = await runAcpDriver({
+      agent: acpAgent,
+      prompt: 't3',
+      cwd: '/tmp',
+      accessMode: 'read_only',
+      sessionScopeKey: scopeKey,
+    });
+    assert.equal(t3.content, 'gemini-4-carbon#2');
+    assert.equal(t3.effectiveModel, 'gemini-4-carbon');
+  } finally {
+    closeAcpSessionsByPrefix('room_model_switch:');
+  }
 });
 

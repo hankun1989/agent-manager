@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { PermissionOptionItem } from '@am/shared';
 import { buildAugmentedEnv, terminateProcessTree } from './cli-driver.js';
+import { parseAcpSessionMeta, recordAcpSessionCatalog } from './model-discovery.js';
 import { extractUsageObject, stripAnsi } from './parsers.js';
 import {
   estimateTokens,
@@ -28,6 +29,12 @@ interface PooledAcpSession {
   safeCwd: string;
   child: ChildProcess;
   sessionId: string;
+  initialModelId?: string;
+  currentModelId?: string;
+  modelConfigId?: string;
+  thoughtConfigId: string;
+  initialEffort?: string;
+  currentEffort?: string;
   nextId: number;
   exited: boolean;
   stderrBuf: string;
@@ -181,6 +188,7 @@ async function createPooledSession(
     safeCwd,
     child,
     sessionId: '',
+    thoughtConfigId: 'thought_level',
     nextId: 1,
     exited: false,
     stderrBuf: '',
@@ -287,7 +295,15 @@ async function createPooledSession(
     destroyPooledSession(entry);
     throw new Error('ACP session/new 未返回有效的 sessionId');
   }
+  const meta = parseAcpSessionMeta(sessionRes);
+  recordAcpSessionCatalog(agent.id, meta);
   entry.sessionId = sid;
+  entry.initialModelId = meta.currentModelId;
+  entry.currentModelId = meta.currentModelId;
+  entry.modelConfigId = meta.modelConfigId;
+  entry.thoughtConfigId = meta.thoughtConfigId || 'thought_level';
+  entry.initialEffort = meta.currentEffort;
+  entry.currentEffort = meta.currentEffort;
   return entry;
 }
 
@@ -363,25 +379,51 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
       });
     };
 
-    // 按需动态同步模型与当前阶段的推理强度
-    if (agent.defaultModel?.trim()) {
-      await sendRequest('session/set_model', {
-        sessionId: activeEntry.sessionId,
-        modelId: agent.defaultModel.trim(),
-      }).catch(() => {});
+    // 按需精准同步模型与推理强度（值未变则 0 额外 RPC；切回默认时自动还原会话初始模型）
+    const explicitModel = (options.modelOverride ?? agent.defaultModel)?.trim() || undefined;
+    const desiredModel = explicitModel ?? activeEntry.initialModelId;
+    if (desiredModel && desiredModel !== activeEntry.currentModelId) {
+      let switched = false;
+      try {
+        await sendRequest('session/set_model', {
+          sessionId: activeEntry.sessionId,
+          modelId: desiredModel,
+        });
+        switched = true;
+      } catch {
+        try {
+          await sendRequest('session/set_config_option', {
+            sessionId: activeEntry.sessionId,
+            configId: activeEntry.modelConfigId || 'model',
+            value: desiredModel,
+          });
+          switched = true;
+        } catch {
+          switched = false;
+        }
+      }
+      if (switched) {
+        activeEntry.currentModelId = desiredModel;
+      }
     }
+
     const acpEffort = (() => {
       if (options.phaseHint === 'negotiate') return 'low';
       if (options.effortOverride && options.effortOverride !== 'auto') return options.effortOverride;
       if (agent.preferredEffort && agent.preferredEffort !== 'auto') return agent.preferredEffort;
-      return undefined;
+      return activeEntry.initialEffort;
     })();
-    if (acpEffort) {
-      await sendRequest('session/set_config_option', {
+    if (acpEffort && acpEffort !== activeEntry.currentEffort) {
+      const okEffort = await sendRequest('session/set_config_option', {
         sessionId: activeEntry.sessionId,
-        configId: 'thought_level',
+        configId: activeEntry.thoughtConfigId || 'thought_level',
         value: acpEffort,
-      }).catch(() => {});
+      })
+        .then(() => true)
+        .catch(() => false);
+      if (okEffort) {
+        activeEntry.currentEffort = acpEffort;
+      }
     }
 
     // 构造多模态提示词内容块
@@ -481,6 +523,8 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
           },
           sessionId: activeEntry.sessionId,
           reusedSession,
+          effectiveModel: activeEntry.currentModelId ?? explicitModel,
+          effectiveEffort: activeEntry.currentEffort ?? acpEffort,
         });
       };
 

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { AgentAvatar } from './AgentAvatar';
+import { ModelPicker } from './ModelPicker';
 
 interface Props {
   plan: CollaborationPlan;
@@ -251,33 +252,61 @@ export function PlanApprovalCard({
                     )}
                   </div>
                   <div className="grid gap-2 sm:grid-cols-2">
-                    <select
-                      value={s.assigneeAgentId}
-                      onChange={(e) => updateStep(idx, { assigneeAgentId: e.target.value })}
-                      className="rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-[11px] text-[#3A2B20]"
-                    >
-                      {members.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          负责人：{m.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={s.reviewerAgentId ?? ''}
-                      onChange={(e) =>
-                        updateStep(idx, { reviewerAgentId: e.target.value || undefined })
-                      }
-                      className="rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-[11px] text-[#3A2B20]"
-                    >
-                      <option value="">无自动交叉审查</option>
-                      {members
-                        .filter((m) => m.id !== s.assigneeAgentId)
-                        .map((m) => (
+                    <div className="space-y-1">
+                      <select
+                        value={s.assigneeAgentId}
+                        onChange={(e) =>
+                          updateStep(idx, {
+                            assigneeAgentId: e.target.value,
+                            assigneeModelId: undefined,
+                          })
+                        }
+                        className="w-full rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-[11px] text-[#3A2B20]"
+                      >
+                        {members.map((m) => (
                           <option key={m.id} value={m.id}>
-                            审查员：{m.name}
+                            负责人：{m.name}
                           </option>
                         ))}
-                    </select>
+                      </select>
+                      <ModelPicker
+                        agentId={s.assigneeAgentId}
+                        value={s.assigneeModelId}
+                        inheritLabel="模型：跟随本群设置"
+                        variant="compact"
+                        onChange={(nextModel) => updateStep(idx, { assigneeModelId: nextModel })}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <select
+                        value={s.reviewerAgentId ?? ''}
+                        onChange={(e) =>
+                          updateStep(idx, {
+                            reviewerAgentId: e.target.value || undefined,
+                            reviewerModelId: undefined,
+                          })
+                        }
+                        className="w-full rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-[11px] text-[#3A2B20]"
+                      >
+                        <option value="">无自动交叉审查</option>
+                        {members
+                          .filter((m) => m.id !== s.assigneeAgentId)
+                          .map((m) => (
+                            <option key={m.id} value={m.id}>
+                              审查员：{m.name}
+                            </option>
+                          ))}
+                      </select>
+                      {s.reviewerAgentId && (
+                        <ModelPicker
+                          agentId={s.reviewerAgentId}
+                          value={s.reviewerModelId}
+                          inheritLabel="审查模型：跟随本群"
+                          variant="compact"
+                          onChange={(nextModel) => updateStep(idx, { reviewerModelId: nextModel })}
+                        />
+                      )}
+                    </div>
                   </div>
                   <textarea
                     rows={2}
@@ -308,10 +337,12 @@ export function PlanApprovalCard({
                   <div className="flex flex-col items-end gap-1 text-[11px]">
                     <span className="rounded-lg bg-white border border-[#E6DBCD] px-2 py-0.5 font-medium text-[#3A2B20]">
                       主责：{findMember(s.assigneeAgentId)?.name ?? '未指定'}
+                      {s.assigneeModelId ? ` · ${s.assigneeModelId}` : ''}
                     </span>
                     {s.reviewerAgentId && (
-                      <span className="rounded-lg bg-[#F2EEFF] px-2 py-0.5 font-medium text-[#6C5CE7]">
+                      <span className="rounded-lg bg-[#FAF5EC] border border-[#E6DBCD] px-2 py-0.5 font-medium text-[#6E5B4D]">
                         审查：{findMember(s.reviewerAgentId)?.name ?? '未指定'}
+                        {s.reviewerModelId ? ` · ${s.reviewerModelId}` : ''}
                       </span>
                     )}
                   </div>

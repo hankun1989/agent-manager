@@ -329,6 +329,11 @@ export const ChatMessageItem = memo(function ChatMessageItem({
               {msg.roleBadge}
             </span>
           )}
+          {typeof msg.metadata?.modelId === 'string' && msg.metadata.modelId && (
+            <span className="rounded-md border border-[#E8DECFC0] bg-[#FAF5EC] px-1.5 py-0.5 font-mono text-[10px] text-[#6E5B4D]">
+              {msg.metadata.modelId}
+            </span>
+          )}
           {isMsgStreaming ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-[#F0C8A8] bg-[#FFF4EB] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
               <Loader2 className="h-2.5 w-2.5 animate-spin" />

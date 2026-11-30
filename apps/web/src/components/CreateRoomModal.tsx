@@ -1,10 +1,17 @@
-import type { AgentConfig, AttachmentItem, CreateRoomInput, ReasoningEffort } from '@am/shared';
+import type {
+  AgentConfig,
+  AttachmentItem,
+  CreateRoomInput,
+  ReasoningEffort,
+  RoomMemberModelChoice,
+} from '@am/shared';
 import { FolderOpen, FolderPlus, GitBranch, Link2, Paperclip, Rocket, Upload, Users, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { api } from '../api';
 import { processDataTransfer, processFileList } from '../attachments';
 import { AgentAvatar } from './AgentAvatar';
 import { AttachmentList } from './AttachmentList';
+import { ModelPicker } from './ModelPicker';
 
 interface Props {
   agents: AgentConfig[];
@@ -20,6 +27,7 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
   const [workspaceDir, setWorkspaceDir] = useState(defaultWorkspaceDir === '/' ? '' : defaultWorkspaceDir);
   const [useWorktree, setUseWorktree] = useState(false);
   const [executionEffort, setExecutionEffort] = useState<ReasoningEffort>('auto');
+  const [memberModels, setMemberModels] = useState<Record<string, RoomMemberModelChoice>>({});
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [showPathInput, setShowPathInput] = useState(false);
   const [pathDraft, setPathDraft] = useState('');
@@ -122,12 +130,21 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
     setSubmitting(true);
     setError('');
     try {
+      const filteredMemberModels: Record<string, RoomMemberModelChoice> = {};
+      for (const id of selectedIds) {
+        const ch = memberModels[id];
+        if (ch?.modelId?.trim()) {
+          filteredMemberModels[id] = { modelId: ch.modelId.trim() };
+        }
+      }
       await onCreate({
         title: title.trim(),
         objective: objective.trim(),
         workspaceDir: workspaceDir.trim(),
         useWorktree: useWorktree && Boolean(workspaceDir.trim()),
         executionEffort: executionEffort === 'auto' ? undefined : executionEffort,
+        memberModelChoices:
+          Object.keys(filteredMemberModels).length > 0 ? filteredMemberModels : undefined,
         memberIds: selectedIds,
         facilitatorId: facilitatorId || selectedIds[0],
         autoStartNegotiation: true,
@@ -412,6 +429,29 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
                         <p className="mt-0.5 line-clamp-2 text-[11px] text-[#6E5B4D]">
                           {a.capabilities.summary}
                         </p>
+                        {active && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-2 flex items-center gap-1.5 border-t border-[#F0DFCE] pt-1.5 text-[10px] text-[#7A6555]"
+                          >
+                            <span className="shrink-0">本群模型:</span>
+                            <ModelPicker
+                              agentId={a.id}
+                              value={memberModels[a.id]?.modelId}
+                              inheritLabel={
+                                a.defaultModel ? `花名册 (${a.defaultModel})` : '跟随本机默认'
+                              }
+                              variant="compact"
+                              placement="up"
+                              onChange={(nextModel) =>
+                                setMemberModels((prev) => ({
+                                  ...prev,
+                                  [a.id]: { modelId: nextModel },
+                                }))
+                              }
+                            />
+                          </div>
+                        )}
                       </div>
                     </button>
                   );

@@ -527,36 +527,59 @@ export function parseReviewDecision(raw: string): { verdict: ReviewVerdict; must
 }
 
 /**
- * 群内 @提及 自由对话提示词
+ * 群内后续对话 / @提及 直接干活与回复提示词（延续首次商定好的分工角色，不再重复讨论分工草案）
  */
 export function buildMentionReplyPrompt(params: {
   room: Room;
   agent: AgentConfig;
   role?: RoleAssignment;
+  accessMode: 'read_only' | 'workspace_write';
   recentMessages: ChatMessage[];
+  recentArtifacts?: ArtifactItem[];
   userMessage: string;
   attachments?: AttachmentItem[];
 }): string {
-  const { room, agent, role, recentMessages, userMessage, attachments = [] } = params;
+  const {
+    room,
+    agent,
+    role,
+    accessMode,
+    recentMessages,
+    recentArtifacts = [],
+    userMessage,
+    attachments = [],
+  } = params;
   const history = recentMessages
-    .slice(-8)
-    .map((m) => `[${m.senderName}${m.roleBadge ? ` · ${m.roleBadge}` : ''}]：${m.content.slice(0, 600)}`)
+    .slice(-10)
+    .map((m) => `[${m.senderName}${m.roleBadge ? ` · ${m.roleBadge}` : ''}]：${m.content.slice(0, 700)}`)
     .join('\n');
+  const artSnippet =
+    recentArtifacts.length > 0
+      ? `\n【本群既有阶段交付摘要】\n${recentArtifacts
+          .slice(-3)
+          .map((a) => `- ${a.title}（${a.authorName}）：${a.content.replace(/\s+/g, ' ').slice(0, 220)}`)
+          .join('\n')}\n`
+      : '';
   const attachmentSection = formatAttachmentsBlock(attachments);
+  const permGuide =
+    accessMode === 'workspace_write'
+      ? '你当前拥有**工作区读写与执行权限（workspace_write）**。本群已完成前期角色分工，**请勿重新讨论分工流程**；若用户让你修改代码、补充功能或排查修复问题，请直接在工作目录动手完成修改与验证，并用简洁中文汇报结果。'
+      : '你当前处于**只读模式（read_only）**。本群无需重新讨论分工草案，请结合工作区文件、上下文与参考资料，直接用中文解答、分析或审查用户的诉求。';
 
   return `你是「Agent Manager (AM)」工作群成员 **${agent.name}**${
-    role ? `（当前角色：${role.roleTitle}）` : ''
+    role ? `（本群既定角色：${role.roleTitle}）` : ''
   }。
 任务目标：${room.title} — ${room.objective}
 工作目录：${room.worktreePath || room.workspaceDir || '无'}
-${attachmentSection}
+权限与行动准则：${permGuide}
+${artSnippet}${attachmentSection}
 【最近群聊上下文】
 ${history}
 
-【用户刚刚 @你 说】
+【用户最新指令 / 提问】
 ${userMessage}
 
-请结合你的角色、上下文与附带文件/路径，用中文简洁、直接地回应用户。`;
+请直接执行或回应用户：`;
 }
 
 /**

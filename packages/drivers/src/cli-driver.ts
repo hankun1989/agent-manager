@@ -40,7 +40,7 @@ export function terminateProcessTree(
   killTimer.unref();
 }
 
-/** 构造带常见本机 CLI 目录的完整 PATH，确保守护进程/Electron 下总能找到本机工具 */
+/** 构造带常见本机 CLI 目录的完整 PATH，并剥离外部宿主可能注入的私有凭据隔离变量 */
 export function buildAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
   const home = os.homedir();
   const extraPaths = [
@@ -52,8 +52,14 @@ export function buildAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.Pro
   ];
   const currentPath = process.env.PATH ?? '';
   const mergedPath = Array.from(new Set([...extraPaths, ...currentPath.split(':').filter(Boolean)])).join(':');
+  const cleanBase: NodeJS.ProcessEnv = { ...process.env };
+  // 防止从外部容器/宿主启动时，宿主私有的临时目录覆盖用户本机真实的 Antigravity 登录态
+  delete cleanBase.AGY_ACP_FORCE_FILE_STORAGE;
+  if (typeof cleanBase.GEMINI_HOME === 'string' && cleanBase.GEMINI_HOME.includes('.t3/userdata')) {
+    delete cleanBase.GEMINI_HOME;
+  }
   return {
-    ...process.env,
+    ...cleanBase,
     PATH: mergedPath,
     NO_COLOR: '1',
     TERM: 'dumb',
@@ -62,18 +68,19 @@ export function buildAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.Pro
 }
 
 /**
- * 渲染参数模板中的占位符（{{prompt}} / {{cwd}} / {{promptFile}}）
+ * 渲染参数模板中的占位符（{{prompt}} / {{cwd}} / {{promptFile}} / {{model}}）
  */
 export function buildCliArgs(
   rawArgs: string[],
-  vars: { prompt: string; cwd: string; promptFile?: string },
+  vars: { prompt: string; cwd: string; promptFile?: string; model?: string },
   modeArgs?: string[],
 ): string[] {
   const replaceOne = (arg: string): string =>
     arg
       .replaceAll('{{prompt}}', vars.prompt)
       .replaceAll('{{cwd}}', vars.cwd)
-      .replaceAll('{{promptFile}}', vars.promptFile ?? '');
+      .replaceAll('{{promptFile}}', vars.promptFile ?? '')
+      .replaceAll('{{model}}', vars.model ?? '');
 
   const combined = [...rawArgs];
   // 将只读/写权限附加参数插在最前或 {{modeArgs}} 位置
@@ -107,11 +114,21 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
   if (options.resumeSessionId) {
     const cmdName = path.basename(options.agent.command).toLowerCase();
     if (cmdName.includes('codex')) {
+      let progressed = false;
       try {
-        return await runCliDriverOnce(options, options.resumeSessionId);
+        return await runCliDriverOnce(
+          {
+            ...options,
+            onDelta: (d) => {
+              progressed = true;
+              options.onDelta?.(d);
+            },
+          },
+          options.resumeSessionId,
+        );
       } catch (err) {
-        // 若用户主动中止则直接抛出；若因旧会话过期恢复失败，自动无感降级为新建会话重试
-        if (options.signal?.aborted) throw err;
+        // 仅在尚未产生任何流式进展且非用户主动中止时，视为旧会话无法恢复并降级新开会话（避免半途失败重复执行副作用）
+        if (options.signal?.aborted || progressed) throw err;
         options.onDelta?.({
           thinkingDelta: '[会话提示] 历史 CLI 会话无法直接恢复，已自动新建会话继续执行…\n',
         });
@@ -165,18 +182,34 @@ async function runCliDriverOnce(
   }
 
   const extraRuntimeArgs: string[] = [];
-  const modelId = agent.defaultModel?.trim();
-  if (modelId && !agent.args.includes('-m') && !agent.args.includes('--model')) {
-    if (cmdName.includes('codex')) {
+  const modelId = (options.modelOverride ?? agent.defaultModel)?.trim() || undefined;
+  const hasExplicitModelFlag = agent.args.some(
+    (a) => a === '-m' || a === '--model' || a.startsWith('--model=') || a.includes('{{model}}'),
+  );
+  if (modelId && !hasExplicitModelFlag) {
+    if (Array.isArray(agent.modelArgs) && agent.modelArgs.length > 0) {
+      extraRuntimeArgs.push(...agent.modelArgs.map((a) => a.replaceAll('{{model}}', modelId)));
+    } else if (cmdName.includes('codex') || cmdName.includes('grok')) {
       extraRuntimeArgs.push('-m', modelId);
-    } else if (cmdName.includes('muse') || cmdName.includes('claude') || cmdName.includes('gemini')) {
+    } else if (
+      cmdName.includes('claude') ||
+      cmdName.includes('gemini') ||
+      cmdName.includes('muse') ||
+      cmdName.includes('qwen') ||
+      cmdName.includes('opencode') ||
+      cmdName.includes('aider')
+    ) {
+      // 仅对已知原生支持 --model 的 AI CLI 自动注入，避免未知自定义脚本因陌生 flag 报错退出
       extraRuntimeArgs.push('--model', modelId);
     }
   }
   if (resolvedEffort) {
     if (cmdName.includes('codex')) {
       extraRuntimeArgs.push('-c', `model_reasoning_effort="${resolvedEffort}"`);
-    } else if (cmdName.includes('muse') && !filteredModeArgs.includes('--reasoning-effort')) {
+    } else if (
+      (cmdName.includes('muse') || cmdName.includes('grok')) &&
+      !filteredModeArgs.includes('--reasoning-effort')
+    ) {
       extraRuntimeArgs.push('--reasoning-effort', resolvedEffort);
     }
   }
@@ -219,7 +252,11 @@ async function runCliDriverOnce(
       effectivePromptMode = 'stdin';
     }
     const combinedModeArgs = [...filteredModeArgs, ...extraRuntimeArgs, ...extraImageArgs];
-    args = buildCliArgs(templateArgs, { prompt, cwd, promptFile: tempPromptFile }, combinedModeArgs);
+    args = buildCliArgs(
+      templateArgs,
+      { prompt, cwd, promptFile: tempPromptFile, model: modelId },
+      combinedModeArgs,
+    );
   }
 
   try {
@@ -282,6 +319,8 @@ async function runCliDriverOnce(
           },
           sessionId: capturedSessionId,
           reusedSession: Boolean(codexResumeId),
+          effectiveModel: modelId,
+          effectiveEffort: resolvedEffort,
         });
       };
 

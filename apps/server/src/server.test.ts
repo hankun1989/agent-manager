@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { createServer } from './index.js';
 import { computeNextRunAt } from './scheduler.js';
+
+const execFileAsync = promisify(execFile);
 
 /** 轮询等待房间进入期望状态 */
 async function waitForRoomStatus(
@@ -468,6 +472,226 @@ test('P1 协作升级验证：交叉互评收敛、只读步骤并行、审查 r
     assert.equal(replayData.reset, false);
     assert.ok(replayData.events.length > 5);
     assert.ok(replayData.events[0]._seq > seqBefore);
+  } finally {
+    await srv.app.close();
+    srv.db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('三层模型覆盖与“首次商量分工、后续发言直接派单执行”闭环验证', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'am-model-followup-'));
+  const workspaceDir = path.join(tmpDir, 'repo');
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await execFileAsync('git', ['init'], { cwd: workspaceDir });
+  await execFileAsync('git', ['config', 'user.email', 'test@am.local'], { cwd: workspaceDir });
+  await execFileAsync('git', ['config', 'user.name', 'AM Test'], { cwd: workspaceDir });
+  await fs.writeFile(path.join(workspaceDir, 'README.md'), '# init\n', 'utf8');
+  await execFileAsync('git', ['add', '-A'], { cwd: workspaceDir });
+  await execFileAsync('git', ['commit', '-m', 'init'], { cwd: workspaceDir });
+
+  const srv = await createServer({ dataDir: tmpDir, enableScheduler: false });
+  try {
+    const mockScript = `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const args = process.argv.slice(1);
+      const modelIdx = args.indexOf('--custom-model');
+      const pickedModel = modelIdx !== -1 ? args[modelIdx + 1] : 'native-default';
+      const modeFlag = args.includes('--ro') ? 'RO' : args.includes('--rw') ? 'RW' : 'NONE';
+      const p = args[args.length - 1] || '';
+
+      if (p.includes('只输出一个合法的 JSON 对象')) {
+        console.log(JSON.stringify({
+          summary: '一次商量分工方案',
+          rationale: 'Mock-Writer 负责编码，Mock-Rev 负责审查',
+          roles: [
+            { agentId: 'mock-rev', agentName: 'Mock-Rev', roleTitle: '代码审查员', responsibilities: '审查变更', writeAccess: 'read_only' },
+            { agentId: 'mock-writer', agentName: 'Mock-Writer', roleTitle: '主力工程师', responsibilities: '落地编码修改', writeAccess: 'workspace_write' }
+          ],
+          steps: [
+            { title: '首轮功能开发', description: '写入 step1.txt', assigneeAgentId: 'mock-writer', reviewerAgentId: 'mock-rev', writeAccess: 'workspace_write', expectedDeliverable: 'step1.txt' }
+          ]
+        }));
+      } else if (p.includes('JSON 裁决块')) {
+        console.log('审查通过 (' + pickedModel + ')\\n\`\`\`json\\n{"verdict":"pass","mustFix":[]}\\n\`\`\`');
+      } else {
+        if (modeFlag === 'RW') {
+          if (p.includes('followup-2.txt')) {
+            fs.writeFileSync(path.join(process.cwd(), 'followup-2.txt'), 'by-rev:' + pickedModel, 'utf8');
+          } else if (p.includes('followup-1.txt')) {
+            fs.writeFileSync(path.join(process.cwd(), 'followup-1.txt'), 'by-writer:' + pickedModel, 'utf8');
+          } else {
+            fs.writeFileSync(path.join(process.cwd(), 'step1.txt'), 'step1:' + pickedModel, 'utf8');
+          }
+        }
+        console.log('executed[' + modeFlag + '][' + pickedModel + ']');
+      }
+    `;
+
+    const createMockCli = async (name: string, slug: string, defaultModel: string) => {
+      const res = await srv.app.inject({
+        method: 'POST',
+        url: '/api/agents',
+        payload: {
+          name,
+          slug,
+          protocol: 'cli',
+          command: process.execPath,
+          args: ['-e', mockScript, '--', '{{modeArgs}}', '{{prompt}}'],
+          readOnlyArgs: ['--ro'],
+          writeArgs: ['--rw'],
+          modelArgs: ['--custom-model', '{{model}}'],
+          defaultModel,
+          promptMode: 'arg',
+          outputParser: 'plain_text',
+          capabilities: {
+            summary: name,
+            strengths: ['编码'],
+            canEditFiles: true,
+            canRunCommands: true,
+            speedTier: 'fast',
+          },
+        },
+      });
+      assert.equal(res.statusCode, 201);
+      return res.json().agent as { id: string; slug: string };
+    };
+
+    const rev = await createMockCli('Mock-Rev', 'mock-rev', 'rev-default-v1');
+    const writer = await createMockCli('Mock-Writer', 'mock-writer', 'writer-default-v1');
+
+    // 验证按需模型发现接口
+    const catRes = await srv.app.inject({ method: 'GET', url: `/api/agents/${writer.id}/models` });
+    assert.equal(catRes.statusCode, 200);
+    assert.equal(catRes.json().catalog.supportsModelOverride, true);
+
+    // 1. 创建任务群并传入房间级成员专属模型覆盖（第 2 层覆盖第 1 层 defaultModel）
+    const roomRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/rooms',
+      payload: {
+        title: '一次分工与三层模型验证',
+        objective: '完成首轮开发并支持后续直接跟进修改',
+        workspaceDir,
+        memberIds: [rev.id, writer.id],
+        facilitatorId: rev.id,
+        memberModelChoices: {
+          [writer.id]: { modelId: 'writer-room-v2', effort: 'high' },
+        },
+      },
+    });
+    assert.equal(roomRes.statusCode, 201);
+    const roomId = roomRes.json().room.id as string;
+
+    await waitForRoomStatus(async () => srv.db.getRoom(roomId)!.status, 'pending_approval');
+
+    // 验证房间成员模型动态调整接口 PATCH /api/rooms/:id/member-models
+    const patchModelsRes = await srv.app.inject({
+      method: 'PATCH',
+      url: `/api/rooms/${roomId}/member-models`,
+      payload: {
+        memberModelChoices: {
+          [writer.id]: { modelId: 'writer-room-v2', effort: 'high' },
+          [rev.id]: { modelId: 'rev-room-v2', effort: 'medium' },
+        },
+      },
+    });
+    assert.equal(patchModelsRes.statusCode, 200);
+
+    // 2. 批准方案时对步骤 1 指定单步模型覆盖（第 3 层覆盖第 2 层 writer-room-v2）
+    const pendingPlan = srv.db.getRoom(roomId)!.plan!;
+    const approveRes = await srv.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/approve`,
+      payload: {
+        plan: {
+          ...pendingPlan,
+          steps: pendingPlan.steps.map((s) => ({
+            ...s,
+            assigneeModelId: 'writer-step-v3',
+          })),
+        },
+      },
+    });
+    assert.equal(approveRes.statusCode, 200);
+
+    await waitForRoomStatus(async () => srv.db.getRoom(roomId)!.status, 'completed');
+    // 步骤 1 应使用第 3 层单步覆盖模型 writer-step-v3 写入文件
+    assert.equal(await fs.readFile(path.join(workspaceDir, 'step1.txt'), 'utf8'), 'step1:writer-step-v3');
+
+    const planMsgCountBefore = srv.db.listMessages(roomId).filter((m) => m.kind === 'plan_card').length;
+    assert.equal(planMsgCountBefore, 1);
+
+    // 3. 完结后用户直接发普通跟进指令（不带 @）：应自动交由主力可写成员 Mock-Writer 以第 2 层房间模型 writer-room-v2 直接读写执行，绝不重新协商！
+    const follow1Res = await srv.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/messages`,
+      payload: {
+        content: '顺手帮我把 followup-1.txt 创建出来',
+      },
+    });
+    assert.equal(follow1Res.statusCode, 200);
+
+    // 等待异步跟进消息落地
+    const waitFile = async (fileName: string) => {
+      const start = Date.now();
+      while (Date.now() - start < 10_000) {
+        try {
+          return await fs.readFile(path.join(workspaceDir, fileName), 'utf8');
+        } catch {
+          await new Promise((r) => setTimeout(r, 80));
+        }
+      }
+      throw new Error(`等待文件生成超时：${fileName}`);
+    };
+
+    const follow1Content = await waitFile('followup-1.txt');
+    assert.equal(follow1Content, 'by-writer:writer-room-v2');
+    assert.equal(srv.db.getRoom(roomId)!.status, 'completed');
+    assert.equal(srv.db.listMessages(roomId).filter((m) => m.kind === 'plan_card').length, 1);
+
+    // 4. 用户在群里用中文紧邻无空格 @mock-rev 并附带单条消息临时模型覆盖：即使 Mock-Rev 原角色为只读审查员，被点名派活后也可直接写工作区并使用临时模型！
+    // 先等待上一轮 runningRooms 释放
+    while (srv.orchestrator.isRunning(roomId)) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const follow2Res = await srv.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/messages`,
+      payload: {
+        content: '@mock-rev帮我把 followup-2.txt 也写出来',
+        modelOverride: 'rev-oneshot-ultra',
+        effortOverride: 'xhigh',
+      },
+    });
+    assert.equal(follow2Res.statusCode, 200);
+
+    const follow2Content = await waitFile('followup-2.txt');
+    assert.equal(follow2Content, 'by-rev:rev-oneshot-ultra');
+    assert.equal(srv.db.getRoom(roomId)!.status, 'completed');
+    // 全程仍然只有首次的 1 张分工方案卡，没有任何重复商量分工
+    assert.equal(srv.db.listMessages(roomId).filter((m) => m.kind === 'plan_card').length, 1);
+
+    // 等待收尾的 Git Checkpoint 与用量入库完成
+    while (srv.orchestrator.isRunning(roomId)) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const checkpoints = srv.db.listCheckpoints(roomId);
+    assert.ok(checkpoints.length >= 3);
+
+    const analyticsRes = await srv.app.inject({
+      method: 'GET',
+      url: '/api/usage/analytics?limit=20',
+    });
+    assert.equal(analyticsRes.statusCode, 200);
+    const records = analyticsRes.json().records as Array<{ modelId?: string; effort?: string }>;
+    const recordedModels = records.map((r) => r.modelId).filter(Boolean);
+    assert.ok(recordedModels.includes('writer-step-v3'));
+    assert.ok(recordedModels.includes('writer-room-v2'));
+    assert.ok(recordedModels.includes('rev-oneshot-ultra'));
   } finally {
     await srv.app.close();
     srv.db.close();

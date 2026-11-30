@@ -1,5 +1,6 @@
 import type {
   AgentConfig,
+  AgentModelCatalog,
   ArtifactItem,
   AttachmentItem,
   ChatMessage,
@@ -14,6 +15,7 @@ import type {
   RoomActivityItem,
   RoomCheckpoint,
   RoomGitStatus,
+  RoomMemberModelChoice,
   RoutineTask,
   SequencedServerEvent,
   ServerEvent,
@@ -92,6 +94,10 @@ export const api = {
       `/api/agents/${id}/test`,
       { method: 'POST' },
     ),
+  getAgentModels: (id: string, refresh = false) =>
+    request<{ catalog: AgentModelCatalog }>(
+      `/api/agents/${id}/models${refresh ? '?refresh=true' : ''}`,
+    ),
   aiConfigureAgent: (payload: {
     helperAgentId: string;
     description: string;
@@ -158,6 +164,14 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ executionEffort: executionEffort ?? null }),
     }),
+  updateRoomMemberModels: (
+    id: string,
+    memberModelChoices: Record<string, RoomMemberModelChoice | null>,
+  ) =>
+    request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/member-models`, {
+      method: 'PATCH',
+      body: JSON.stringify({ memberModelChoices }),
+    }),
   negotiateRoom: (id: string, feedback?: string) =>
     request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/negotiate`, {
       method: 'POST',
@@ -202,10 +216,17 @@ export const api = {
     content: string,
     renegotiate = false,
     attachments: AttachmentItem[] = [],
+    overrides?: { modelOverride?: string; effortOverride?: ReasoningEffort },
   ) =>
     request<{ message: ChatMessage }>(`/api/rooms/${id}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ content, renegotiate, attachments }),
+      body: JSON.stringify({
+        content,
+        renegotiate,
+        attachments,
+        modelOverride: overrides?.modelOverride,
+        effortOverride: overrides?.effortOverride,
+      }),
     }),
 
   // ==================== Long-Term Memories ====================

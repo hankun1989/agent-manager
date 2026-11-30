@@ -7,9 +7,11 @@ import type {
   CollaborationPlan,
   MemoryEntry,
   PendingPermissionRequest,
+  ReasoningEffort,
   Room,
   RoomActivityItem,
   RoomCheckpoint,
+  RoomMemberModelChoice,
   RoomStatus,
   WorkflowStep,
 } from '@am/shared';
@@ -294,6 +296,35 @@ export class RoomOrchestrator {
   }
 
   /**
+   * 统一按「步骤快照/单条临时覆盖 -> 房间成员专属覆盖 -> 花名册默认 -> CLI 原生默认」计算模型与推理档位
+   */
+  private resolveMemberRuntimeChoice(
+    room: Room,
+    agent: AgentConfig,
+    overrides?: { modelOverride?: string; effortOverride?: ReasoningEffort },
+  ): { modelOverride?: string; effortOverride?: ReasoningEffort } {
+    const roomChoice = room.memberModelChoices?.[agent.id];
+    const resolvedModel =
+      overrides?.modelOverride?.trim() ||
+      roomChoice?.modelId?.trim() ||
+      agent.defaultModel?.trim() ||
+      undefined;
+
+    const resolvedEffort: ReasoningEffort | undefined =
+      overrides?.effortOverride && overrides.effortOverride !== 'auto'
+        ? overrides.effortOverride
+        : roomChoice?.effort && roomChoice.effort !== 'auto'
+          ? roomChoice.effort
+          : room.executionEffort && room.executionEffort !== 'auto'
+            ? room.executionEffort
+            : agent.preferredEffort && agent.preferredEffort !== 'auto'
+              ? agent.preferredEffort
+              : undefined;
+
+    return { modelOverride: resolvedModel, effortOverride: resolvedEffort };
+  }
+
+  /**
    * 统一调用单个 Agent，并在执行过程中将流式正文、思考过程与实时工作状态推送到群聊界面
    */
   private async invokeAgentToChat(params: {
@@ -302,6 +333,8 @@ export class RoomOrchestrator {
     prompt: string;
     accessMode: 'read_only' | 'workspace_write';
     phaseHint?: DriverPhaseHint;
+    modelOverride?: string;
+    effortOverride?: ReasoningEffort;
     kind: ChatMessage['kind'];
     roleBadge?: string;
     stageLabel?: string;
@@ -316,6 +349,8 @@ export class RoomOrchestrator {
       prompt,
       accessMode,
       phaseHint,
+      modelOverride,
+      effortOverride,
       kind,
       roleBadge,
       stageLabel,
@@ -324,6 +359,11 @@ export class RoomOrchestrator {
       timeoutMs,
       attachments,
     } = params;
+
+    const runtimeChoice = this.resolveMemberRuntimeChoice(room, agent, {
+      modelOverride,
+      effortOverride,
+    });
 
     const startedAtIso = new Date().toISOString();
     const startedMs = Date.now();
@@ -347,6 +387,8 @@ export class RoomOrchestrator {
           streaming: true,
           startedAt: startedAtIso,
           stageLabel: effectiveStage,
+          modelId: runtimeChoice.modelOverride,
+          effort: runtimeChoice.effortOverride,
         },
         createdAt: startedAtIso,
       };
@@ -373,7 +415,7 @@ export class RoomOrchestrator {
 
     const effectiveCwd = room.worktreePath || room.workspaceDir || process.cwd();
     const resumeSessionId = this.db.getRoomSession(room.id, agent.id, effectiveCwd, accessMode);
-    const sessionScopeKey = `${room.id}:${agent.id}:${effectiveCwd}`;
+    const sessionScopeKey = `${room.id}:${agent.id}:${effectiveCwd}:${accessMode}`;
 
     let res;
     try {
@@ -383,7 +425,8 @@ export class RoomOrchestrator {
         cwd: effectiveCwd,
         accessMode,
         phaseHint,
-        effortOverride: room.executionEffort,
+        modelOverride: runtimeChoice.modelOverride,
+        effortOverride: runtimeChoice.effortOverride,
         sessionScopeKey,
         resumeSessionId,
         attachments,
@@ -530,6 +573,9 @@ export class RoomOrchestrator {
       this.db.saveRoomSession(room.id, agent.id, effectiveCwd, accessMode, res.sessionId);
     }
 
+    const usedModel = res.effectiveModel ?? runtimeChoice.modelOverride;
+    const usedEffort = res.effectiveEffort ?? runtimeChoice.effortOverride;
+
     if (msg) {
       msg.content = res.content || msg.content || '（该成员未返回正文输出）';
       msg.thinking = res.thinking || msg.thinking || undefined;
@@ -538,18 +584,22 @@ export class RoomOrchestrator {
         streaming: false,
         finishedAt: new Date().toISOString(),
         durationMs: res.durationMs,
+        modelId: usedModel,
+        effort: usedEffort,
       };
       this.db.saveMessage(msg);
       this.hub.broadcast({ type: 'message:completed', message: msg });
     }
 
-    // 记录本次 CLI / ACP 调用的真实或估算用量，并实时推送任务群最新用量统计
+    // 记录本次 CLI / ACP 调用的真实或估算用量（含模型与档位归因），并实时推送任务群最新用量统计
     this.db.saveUsageRecord({
       id: `usg_${nanoid(10)}`,
       roomId: room.id,
       agentId: agent.id,
       agentName: agent.name,
       phase: room.status,
+      modelId: usedModel,
+      effort: usedEffort,
       durationMs: res.durationMs,
       inputTokens: res.usage.inputTokens,
       outputTokens: res.usage.outputTokens,
@@ -905,6 +955,16 @@ export class RoomOrchestrator {
       }
       // 防止客户端伪造未执行步骤为 done：只有服务端原计划里已经 done 的步骤才保留 done
       const safeStatus = prev?.status === 'done' ? 'done' : 'pending';
+      const sameAssignee = !prev || prev.assigneeAgentId === assignee.id;
+      const sameReviewer = !prev || prev.reviewerAgentId === reviewerId;
+      const cleanAssigneeModel =
+        sameAssignee && typeof s.assigneeModelId === 'string' && s.assigneeModelId.trim()
+          ? s.assigneeModelId.trim()
+          : undefined;
+      const cleanReviewerModel =
+        reviewerId && sameReviewer && typeof s.reviewerModelId === 'string' && s.reviewerModelId.trim()
+          ? s.reviewerModelId.trim()
+          : undefined;
       return {
         id: s.id || `step_${nanoid(6)}`,
         order,
@@ -912,6 +972,8 @@ export class RoomOrchestrator {
         description: String(s.description || room.objective).trim(),
         assigneeAgentId: assignee.id,
         reviewerAgentId: reviewerId,
+        assigneeModelId: cleanAssigneeModel,
+        reviewerModelId: cleanReviewerModel,
         writeAccess: stepWriteAccess,
         dependsOnOrders: safeDeps,
         expectedDeliverable: String(s.expectedDeliverable || '阶段性交付成果').trim(),
@@ -1023,9 +1085,19 @@ export class RoomOrchestrator {
     const nextStatus =
       approvalInvalidated && room.status !== 'completed' ? 'pending_approval' : room.status;
 
+    let nextMemberModels: Record<string, RoomMemberModelChoice> | undefined;
+    if (room.memberModelChoices) {
+      const filtered: Record<string, RoomMemberModelChoice> = {};
+      for (const [aid, ch] of Object.entries(room.memberModelChoices)) {
+        if (nextSet.has(aid)) filtered[aid] = ch;
+      }
+      nextMemberModels = Object.keys(filtered).length > 0 ? filtered : undefined;
+    }
+
     const saved = this.updateRoomStatus(room, {
       status: nextStatus,
       memberIds: nextIds,
+      memberModelChoices: nextMemberModels,
       facilitatorId: nextFacilitatorId,
       plan: updatedPlan,
     });
@@ -1110,8 +1182,29 @@ export class RoomOrchestrator {
     }
 
     const validated = this.validatePlanContract(existing, basePlan, existing.plan);
+    // 拍板时将每个步骤负责人与审查员当前已显式指定的模型快照锁定进步骤合同，防止中途改全局花名册导致漂移
+    const snapshottedSteps = validated.steps.map((s) => {
+      const assignee = this.db.getAgent(s.assigneeAgentId);
+      const reviewer = s.reviewerAgentId ? this.db.getAgent(s.reviewerAgentId) : undefined;
+      const lockedAssigneeModel =
+        s.assigneeModelId ||
+        (assignee
+          ? this.resolveMemberRuntimeChoice(existing, assignee).modelOverride
+          : undefined);
+      const lockedReviewerModel =
+        s.reviewerModelId ||
+        (reviewer
+          ? this.resolveMemberRuntimeChoice(existing, reviewer).modelOverride
+          : undefined);
+      return {
+        ...s,
+        assigneeModelId: lockedAssigneeModel,
+        reviewerModelId: lockedReviewerModel,
+      };
+    });
     const approvedPlan: CollaborationPlan = {
       ...validated,
+      steps: snapshottedSteps,
       approved: true,
       approvedAt: new Date().toISOString(),
     };
@@ -1390,6 +1483,7 @@ export class RoomOrchestrator {
             prompt: execPrompt,
             accessMode,
             phaseHint: 'execute',
+            modelOverride: steps[i].assigneeModelId,
             kind: 'step_output',
             roleBadge: reworkFeedback ? `${role?.roleTitle ?? '执行成员'} · 返工修复` : role?.roleTitle ?? '执行成员',
             stageLabel: stagePrefix,
@@ -1455,6 +1549,7 @@ export class RoomOrchestrator {
             prompt: reviewPrompt,
             accessMode: 'read_only',
             phaseHint: 'review',
+            modelOverride: steps[i].reviewerModelId,
             kind: 'text',
             roleBadge: reviewerRole?.roleTitle ?? '质量审查',
             stageLabel: `质量审查 · 复核步骤 ${step.order}/${steps.length}`,
@@ -1698,13 +1793,16 @@ export class RoomOrchestrator {
   }
 
   /**
-   * 处理用户在群里发出的消息：支持携带附件/路径引用、@slug 定向持麦对话，或在待拍板阶段按意见重议
+   * 处理用户在群里发出的消息：
+   * - 首次建群未商量过分工时才发起首次协商；
+   * - 一旦首次分工已确定，后续发话无论是 @谁 还是直接补充指令，一律延续既定角色与权限直接干活/回复，绝不再重复跑商量分工（除非显式点击重议）！
    */
   async handleUserMessage(
     roomId: string,
     content: string,
     triggerRenegotiate = false,
     attachments: AttachmentItem[] = [],
+    messageOverrides?: { modelOverride?: string; effortOverride?: ReasoningEffort },
   ): Promise<ChatMessage> {
     const room = this.db.getRoom(roomId);
     if (!room) throw new Error('任务群不存在');
@@ -1728,26 +1826,87 @@ export class RoomOrchestrator {
     this.db.saveMessage(userMsg);
     this.hub.broadcast({ type: 'message:created', message: userMsg });
 
+    // 1. 仅当用户主动点击「按意见重议」时，强制重新商量分工
     if (triggerRenegotiate && !this.isRunning(roomId)) {
       this.startNegotiation(roomId, cleanContent);
       return userMsg;
     }
 
     const members = this.getRoomMembers(room);
-    const mentioned = members.filter((m) =>
-      new RegExp(`@${m.slug}(?:\\b|\\s|$|，|。|,)`, 'i').test(cleanContent),
-    );
+    const escapeReg = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const mentioned = members.filter((m) => {
+      // 兼容中文紧邻无空格写法（如 "@codex帮我改一下"、"@Codex："）
+      const slugRe = new RegExp(`@${escapeReg(m.slug)}(?![a-zA-Z0-9_-])`, 'i');
+      const nameRe = new RegExp(`@${escapeReg(m.name)}(?![a-zA-Z0-9_-])`, 'i');
+      return slugRe.test(cleanContent) || nameRe.test(cleanContent);
+    });
 
-    if (mentioned.length > 0 && this.isRunning(roomId)) {
+    // 2. 若当前房间正在后台执行中，记录补充说明供下一轮或暂停后使用
+    if (this.isRunning(roomId)) {
       this.postSystemMessage(
         room,
-        `已记录你的补充消息（包含 ${mentioned.map((m) => `@${m.slug}`).join(' / ')}）。当前房间正在执行中，待本轮结束或暂停后可再次 @成员 触发定向回复。`,
+        `已记录你的消息${
+          mentioned.length > 0 ? `（呼叫 ${mentioned.map((m) => `@${m.slug}`).join(' / ')}）` : ''
+        }。当前成员正在执行中，待本轮输出完成或点击暂停后将立即响应。`,
         'status',
       );
       return userMsg;
     }
 
-    if (mentioned.length > 0 && !this.isRunning(roomId)) {
+    // 3. 若本群尚未产生过任何分工方案，且用户没有点名 @特定成员单聊 -> 触发首次分工协商
+    if (!room.plan && room.status === 'briefing' && mentioned.length === 0) {
+      this.startNegotiation(roomId, cleanContent);
+      return userMsg;
+    }
+
+    // 4. 若正停留在首次「等你拍板」（尚未批准过），且用户没点名 @特定人 -> 视为对首次草案提修改意见
+    if (room.status === 'pending_approval' && !room.plan?.approved && mentioned.length === 0) {
+      this.startNegotiation(roomId, cleanContent);
+      return userMsg;
+    }
+
+    // 5. 会话延续直驱模式：已有分工（或明确 @了谁），直接唤醒目标成员干活/回复，绝不重复商量分工！
+    let targets = mentioned;
+    if (targets.length === 0 && members.length > 0) {
+      const recentMsgs = this.db.listMessages(room.id);
+      const memberMap = new Map(members.map((m) => [m.id, m]));
+      const writerIds = new Set(
+        (room.plan?.roles ?? [])
+          .filter((r) => r.writeAccess === 'workspace_write' && memberMap.has(r.agentId))
+          .map((r) => r.agentId),
+      );
+      let picked: AgentConfig | undefined;
+      // 若首次分工存在主力编码/可写角色，优先选最近活跃的主力可写成员（避免完结前最后一条是只读审查员导致跟进指令无法改文件）
+      if (writerIds.size > 0) {
+        for (let i = recentMsgs.length - 1; i >= 0; i -= 1) {
+          const m = recentMsgs[i];
+          if (m.senderType === 'agent' && writerIds.has(m.senderId)) {
+            picked = memberMap.get(m.senderId);
+            break;
+          }
+        }
+        if (!picked) {
+          const firstWriterId = Array.from(writerIds)[0];
+          if (firstWriterId) picked = memberMap.get(firstWriterId);
+        }
+      }
+      // 若全群均为只读讨论角色，则延续上一位在本群发言的成员 -> 议程主持人 -> 首位成员
+      if (!picked) {
+        for (let i = recentMsgs.length - 1; i >= 0; i -= 1) {
+          const m = recentMsgs[i];
+          if (m.senderType === 'agent' && memberMap.has(m.senderId)) {
+            picked = memberMap.get(m.senderId);
+            break;
+          }
+        }
+      }
+      if (!picked && room.facilitatorId && memberMap.has(room.facilitatorId)) {
+        picked = memberMap.get(room.facilitatorId);
+      }
+      targets = [picked ?? members[0]];
+    }
+
+    if (targets.length > 0) {
       const controller = new AbortController();
       this.controllers.set(roomId, controller);
       this.runningRooms.add(roomId);
@@ -1755,42 +1914,78 @@ export class RoomOrchestrator {
       const runPromise = (async () => {
         try {
           const recent = this.db.listMessages(room.id);
-          const mergedAttachments = attachments.length > 0 ? attachments : this.collectRoomAttachments(room.id);
-          for (const target of mentioned) {
+          const recentArtifacts = this.db.listArtifacts(room.id).filter((a) => a.kind !== 'plan');
+          const mergedAttachments =
+            attachments.length > 0 ? attachments : this.collectRoomAttachments(room.id);
+          const hasWorkspace = Boolean(room.worktreePath || room.workspaceDir);
+          const planApproved = Boolean(room.plan?.approved);
+
+          for (const target of targets) {
             if (controller.signal.aborted) break;
-            const role = room.plan?.roles.find((r) => r.agentId === target.id);
+            const latestRoom = this.db.getRoom(roomId) ?? room;
+            const role = latestRoom.plan?.roles.find((r) => r.agentId === target.id);
+            // 只要本群首次分工已拍板过，原定可写角色或被用户直接 @点名派活的可编辑成员均可读写工作区干活！
+            const allowWrite =
+              planApproved &&
+              hasWorkspace &&
+              target.capabilities.canEditFiles &&
+              (role?.writeAccess === 'workspace_write' || mentioned.some((m) => m.id === target.id));
+            const accessMode: 'read_only' | 'workspace_write' = allowWrite
+              ? 'workspace_write'
+              : 'read_only';
+
+            let prevTreeSha: string | undefined;
+            if (accessMode === 'workspace_write') {
+              const cps = this.db.listCheckpoints(latestRoom.id);
+              prevTreeSha = cps[cps.length - 1]?.treeSha;
+            }
+
             const prompt = buildMentionReplyPrompt({
-              room,
+              room: latestRoom,
               agent: target,
               role,
+              accessMode,
               recentMessages: recent,
+              recentArtifacts,
               userMessage: cleanContent,
               attachments: mergedAttachments,
             });
-            const accessMode =
-              room.status === 'executing' &&
-              role?.writeAccess === 'workspace_write' &&
-              target.capabilities.canEditFiles &&
-              (room.worktreePath || room.workspaceDir)
-                ? 'workspace_write'
-                : 'read_only';
+
+            // 单条消息模型/推理临时覆盖仅在明确对单个目标发送时生效
+            const singleOverride = targets.length === 1 ? messageOverrides : undefined;
             await this.invokeAgentToChat({
-              room,
+              room: latestRoom,
               agent: target,
               prompt,
               accessMode,
-              phaseHint: 'chat',
+              phaseHint: accessMode === 'workspace_write' ? 'execute' : 'chat',
+              modelOverride: singleOverride?.modelOverride,
+              effortOverride: singleOverride?.effortOverride,
               kind: 'text',
               roleBadge: role?.roleTitle,
-              stageLabel: `定向回复 · 响应 @${target.slug} 提问`,
+              stageLabel:
+                accessMode === 'workspace_write'
+                  ? `直接执行 · @${target.slug} 正在处理你的指令`
+                  : `定向回复 · @${target.slug} 正在响应`,
               signal: controller.signal,
               attachments: mergedAttachments,
             });
+
+            if (accessMode === 'workspace_write' && this.db.getRoom(latestRoom.id)) {
+              const cp = await captureRoomCheckpoint(latestRoom, {
+                label: `群聊指令执行 (@${target.slug})`,
+                parentTreeSha: prevTreeSha,
+              }).catch(() => null);
+              if (cp && cp.changedFilesCount > 0 && this.db.getRoom(latestRoom.id)) {
+                this.db.saveCheckpoint(cp);
+                this.hub.broadcast({ type: 'checkpoint:created', checkpoint: cp });
+              }
+            }
           }
         } catch (err) {
           if (!controller.signal.aborted) {
             const msg = err instanceof Error ? err.message : String(err);
-            this.postSystemMessage(room, `定向回复出错：${msg}`, 'error');
+            this.postSystemMessage(room, `处理消息出错：${msg}`, 'error');
           }
         } finally {
           if (this.controllers.get(roomId) === controller) {

@@ -19,6 +19,8 @@ export interface DriverRunOptions {
   accessMode: 'read_only' | 'workspace_write';
   /** 当前所处协作阶段提示（用于协商期降延迟、执行/审查期拉升推理深度） */
   phaseHint?: DriverPhaseHint;
+  /** 任务群、单步或单条消息显式指定的模型覆盖（留空则走 agent.defaultModel 或 CLI 原生默认） */
+  modelOverride?: string;
   /** 任务群或单步指定的推理强度覆盖 */
   effortOverride?: ReasoningEffort;
   /** 可选：ACP 房间级热会话池作用域键（如 roomId:agentId:cwd），提供则在房间生命周期内复用热进程与 sessionId */
@@ -60,6 +62,10 @@ export interface DriverRunResult {
   sessionId?: string;
   /** 是否命中并复用了房间内已有的热会话 */
   reusedSession?: boolean;
+  /** 本轮实际传入或会话回报的模型标识 */
+  effectiveModel?: string;
+  /** 本轮实际应用的推理档位 */
+  effectiveEffort?: string;
 }
 
 /** 当某些纯文本 CLI 不返回官方 usage 时，按中英混合文本做保守 Token 估算 */

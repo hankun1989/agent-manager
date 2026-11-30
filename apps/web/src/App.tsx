@@ -64,6 +64,7 @@ import { processDataTransfer, processFileList } from './attachments';
 import { AgentAvatar } from './components/AgentAvatar';
 import { AttachmentList } from './components/AttachmentList';
 import { ChatMessageItem, formatElapsed } from './components/ChatMessageItem';
+import { ModelPicker } from './components/ModelPicker';
 import { UsageSummaryCard } from './components/UsageSummaryCard';
 
 // 按需懒加载管理与统计大盘弹窗，保持首屏主包极致轻快
@@ -197,6 +198,7 @@ export function App() {
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactItem | null>(null);
 
   const [inputText, setInputText] = useState('');
+  const [tempMessageModel, setTempMessageModel] = useState<string | undefined>(undefined);
   const [pendingAttachments, setPendingAttachments] = useState<AttachmentItem[]>([]);
   const [showPathBar, setShowPathBar] = useState(false);
   const [showMemberBar, setShowMemberBar] = useState(false);
@@ -299,6 +301,7 @@ export function App() {
       isNearBottomRef.current = true;
       showScrollBottomRef.current = false;
       setShowScrollBottomBtn(false);
+      setTempMessageModel(undefined);
       setSelectedArtifact(null);
       setSelectedCheckpointDiff(null);
       setGitNotice(null);
@@ -733,16 +736,49 @@ export function App() {
     }
   };
 
+  // 检测当前输入框是否单独 @ 了某一位在群成员（用于输入舱底栏浮现「仅本条消息」模型快捷切换）
+  const singleMentionedMember = useMemo(() => {
+    if (!inputText.trim() || activeMembers.length === 0) return null;
+    const escapeReg = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const matched = activeMembers.filter((m) => {
+      const slugRe = new RegExp(`@${escapeReg(m.slug)}(?![a-zA-Z0-9_-])`, 'i');
+      const nameRe = new RegExp(`@${escapeReg(m.name)}(?![a-zA-Z0-9_-])`, 'i');
+      return slugRe.test(inputText) || nameRe.test(inputText);
+    });
+    return matched.length === 1 ? matched[0] : null;
+  }, [inputText, activeMembers]);
+
+  const handleUpdateRoomMemberModel = async (agentId: string, nextModel?: string) => {
+    if (!activeRoom) return;
+    const prevChoice = activeRoom.memberModelChoices?.[agentId];
+    const nextPatch =
+      nextModel?.trim() || prevChoice?.effort
+        ? { modelId: nextModel?.trim() || undefined, effort: prevChoice?.effort }
+        : null;
+    try {
+      const { room } = await api.updateRoomMemberModels(activeRoom.id, {
+        [agentId]: nextPatch,
+      });
+      setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
+    } catch (err) {
+      window.alert(`更新本群成员模型失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const handleSend = async (renegotiate = false) => {
     if (!activeRoom || sending || (!inputText.trim() && pendingAttachments.length === 0)) return;
     const text = inputText.trim();
     const toSend = pendingAttachments;
+    const oneShotModel = singleMentionedMember ? tempMessageModel : undefined;
     setSending(true);
     setAttachError(null);
     try {
-      await api.sendMessage(activeRoom.id, text, renegotiate, toSend);
-      // 仅在发送成功后清空草稿，避免网络/接口失败导致刚写的长指令丢失
+      await api.sendMessage(activeRoom.id, text, renegotiate, toSend, {
+        modelOverride: oneShotModel,
+      });
+      // 仅在发送成功后清空草稿与单条临时模型覆盖，避免网络/接口失败导致刚写的长指令丢失
       setInputText('');
+      setTempMessageModel(undefined);
       setPendingAttachments([]);
       isNearBottomRef.current = true;
     } catch (err) {
@@ -1504,9 +1540,11 @@ export function App() {
                   activeRoom.status === 'completed') && (
                   <button
                     onClick={() => void api.negotiateRoom(activeRoom.id)}
-                    className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-3 py-1.5 text-xs font-medium text-[#4A3A2E] hover:bg-[#F5EFE6]"
+                    title="平时直接在下方说话或 @成员 即可干活；仅在需要全员推翻重排分工方案时点击"
+                    className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-2.5 py-1.5 text-xs font-medium text-[#6E5B4D] hover:bg-[#F5EFE6] hover:text-[#2E221B]"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" /> 重新商量分工
+                    <RefreshCw className="h-3 w-3" />
+                    <span>{activeRoom.plan ? '重排分工' : '商量分工'}</span>
                   </button>
                 )}
 
@@ -1822,7 +1860,11 @@ export function App() {
                           void handleSend(false);
                         }
                       }}
-                      placeholder={`在群里说话（Enter 换行，${isMac ? '⌘+Enter' : 'Ctrl+Enter'} 发送；可拖放文件/照片/表格/文件夹或 @成员）…`}
+                      placeholder={
+                        activeRoom.plan?.approved
+                          ? `直接输入后续指令或 @成员 去干活（无需重复商量分工；Enter 换行，${isMac ? '⌘+Enter' : 'Ctrl+Enter'} 发送）…`
+                          : `在群里说话（Enter 换行，${isMac ? '⌘+Enter' : 'Ctrl+Enter'} 发送；可拖放文件/照片/表格/文件夹或 @成员）…`
+                      }
                       className="w-full resize-none bg-transparent px-1 py-1 text-sm text-[#2E221B] placeholder-[#A59283] focus:outline-none"
                     />
 
@@ -1879,6 +1921,29 @@ export function App() {
                                   : '推理: 自适应'}
                           </span>
                         </button>
+
+                        {/* 当单独 @某成员时，允许为本条消息临时切换该成员模型（发完自动恢复本群设置） */}
+                        {singleMentionedMember && (
+                          <div className="flex items-center gap-1">
+                            <span className="text-[10px] text-[#8C7767]">
+                              @{singleMentionedMember.slug}:
+                            </span>
+                            <ModelPicker
+                              agentId={singleMentionedMember.id}
+                              value={tempMessageModel}
+                              inheritLabel={
+                                activeRoom.memberModelChoices?.[singleMentionedMember.id]?.modelId
+                                  ? `本群 (${activeRoom.memberModelChoices[singleMentionedMember.id].modelId})`
+                                  : singleMentionedMember.defaultModel
+                                    ? `默认 (${singleMentionedMember.defaultModel})`
+                                    : '跟随默认'
+                              }
+                              variant="compact"
+                              placement="up"
+                              onChange={(nextModel) => setTempMessageModel(nextModel)}
+                            />
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -2116,6 +2181,21 @@ export function App() {
                         <p className="mt-1.5 text-[11px] leading-relaxed text-[#6E5B4D]">
                           {role ? role.responsibilities : m.capabilities.summary}
                         </p>
+                        <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[#F2E9DC] pt-1.5 text-[10px] text-[#8C7767]">
+                          <span className="shrink-0">本群模型:</span>
+                          <ModelPicker
+                            agentId={m.id}
+                            value={activeRoom.memberModelChoices?.[m.id]?.modelId}
+                            inheritLabel={
+                              m.defaultModel ? `花名册 (${m.defaultModel})` : '跟随本机默认'
+                            }
+                            variant="compact"
+                            align="right"
+                            onChange={(nextModel) =>
+                              void handleUpdateRoomMemberModel(m.id, nextModel)
+                            }
+                          />
+                        </div>
                         {memberAct && (
                           <div className="mt-2 truncate rounded-lg bg-white/90 px-2 py-1 font-mono text-[10px] text-[#2F7A57] ring-1 ring-[#D4ECE0]">
                             ▸ {memberAct.detail}

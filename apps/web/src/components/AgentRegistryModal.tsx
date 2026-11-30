@@ -1,5 +1,6 @@
 import type {
   AgentConfig,
+  AgentModelCatalog,
   DiscoveredCliCandidate,
   ReasoningEffort,
   UpsertAgentInput,
@@ -21,6 +22,7 @@ import {
 import { useState } from 'react';
 import { api } from '../api';
 import { AgentAvatar } from './AgentAvatar';
+import { ModelPicker } from './ModelPicker';
 
 interface Props {
   agents: AgentConfig[];
@@ -73,6 +75,16 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
   const [aiDesc, setAiDesc] = useState('');
   const [aiHelpText, setAiHelpText] = useState('');
   const [aiGenerating, setAiGenerating] = useState(false);
+  const [editingCatalog, setEditingCatalog] = useState<AgentModelCatalog | null>(null);
+
+  const handleQuickChangeDefaultModel = async (agent: AgentConfig, nextModel?: string) => {
+    try {
+      await api.updateAgent(agent.id, { defaultModel: nextModel ?? '' });
+      await onRefresh();
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : String(err) });
+    }
+  };
 
   const openEdit = (agent: AgentConfig) => {
     setEditingId(agent.id);
@@ -411,11 +423,13 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                          <span className="rounded-md bg-[#FFF0E3] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#C85A2B]">
                           {a.protocol}
                         </span>
-                        {a.defaultModel && (
-                          <span className="rounded-md bg-[#F2EEFF] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#6C5CE7]">
-                            {a.defaultModel}
-                          </span>
-                        )}
+                        <ModelPicker
+                          agentId={a.id}
+                          value={a.defaultModel}
+                          inheritLabel="跟随本机默认"
+                          variant="compact"
+                          onChange={(nextModel) => void handleQuickChangeDefaultModel(a, nextModel)}
+                        />
                         {a.preferredEffort && a.preferredEffort !== 'auto' && (
                           <span className="rounded-md bg-[#EAF8F1] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#2F7A57]">
                             推理:{a.preferredEffort}
@@ -714,15 +728,29 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                   </select>
                 </label>
 
-                <label className="space-y-1 text-xs">
-                  <span className="font-medium text-[#5A483B]">指定模型 ID（可选，留空沿用 CLI 默认最强配置）</span>
-                  <input
-                    value={form.defaultModel ?? ''}
-                    onChange={(e) => setForm({ ...form, defaultModel: e.target.value })}
-                    placeholder="如：gpt-6.2-sol 或 gemini-4-neon（留空走默认）"
-                    className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 font-mono text-sm text-[#2E221B]"
+                <div className="space-y-1 text-xs">
+                  <span className="font-medium text-[#5A483B]">默认模型（自动发现本机可用列表，也可手输）</span>
+                  <ModelPicker
+                    agentId={editingId ?? undefined}
+                    value={form.defaultModel}
+                    inheritLabel="跟随本机 CLI 默认"
+                    variant="field"
+                    onCatalogLoaded={(cat) => setEditingCatalog(cat)}
+                    onChange={(nextModel, opt) => {
+                      const supported = opt?.efforts;
+                      const curEff = form.preferredEffort ?? 'auto';
+                      const keepEff =
+                        curEff === 'auto' || !supported || supported.includes(curEff)
+                          ? curEff
+                          : (opt?.defaultEffort ?? 'auto');
+                      setForm({
+                        ...form,
+                        defaultModel: nextModel ?? '',
+                        preferredEffort: keepEff,
+                      });
+                    }}
                   />
-                </label>
+                </div>
 
                 <label className="space-y-1 text-xs">
                   <span className="font-medium text-[#5A483B]">正式执行/审查推理强度</span>
@@ -736,11 +764,33 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                     }
                     className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 text-sm text-[#2E221B]"
                   >
-                    <option value="auto">自动（沿用工具默认设置）</option>
-                    <option value="low">轻量快速 (low)</option>
-                    <option value="medium">均衡标准 (medium)</option>
-                    <option value="high">深度推理 (high)</option>
-                    <option value="xhigh">极限推演 (xhigh · 最强思考)</option>
+                    <option value="auto">自动（沿用工具或模型默认设置）</option>
+                    {(() => {
+                      const matched = editingCatalog?.models.find(
+                        (m) => m.id === form.defaultModel?.trim(),
+                      );
+                      const allowed = matched?.efforts ?? [
+                        'low',
+                        'medium',
+                        'high',
+                        'xhigh',
+                        'max',
+                        'ultra',
+                      ];
+                      const labels: Record<string, string> = {
+                        low: '轻量快速 (low)',
+                        medium: '均衡标准 (medium)',
+                        high: '深度推理 (high)',
+                        xhigh: '高强推演 (xhigh)',
+                        max: '满血推演 (max)',
+                        ultra: '极限深思 (ultra)',
+                      };
+                      return allowed.map((eff) => (
+                        <option key={eff} value={eff}>
+                          {labels[eff] ?? eff}
+                        </option>
+                      ));
+                    })()}
                   </select>
                 </label>
               </div>

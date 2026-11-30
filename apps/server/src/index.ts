@@ -7,6 +7,7 @@ import websocket from '@fastify/websocket';
 import {
   closeAcpSessionsByPrefix,
   closeAllAcpSessions,
+  discoverAgentModelCatalog,
   discoverLocalClis,
   expandHomePath,
   loadCustomYamlAdapters,
@@ -23,6 +24,7 @@ import {
   type MemoryEntry,
   type ReasoningEffort,
   type Room,
+  type RoomMemberModelChoice,
   type RoutineTask,
   type UpsertAgentInput,
   type UpsertMemoryInput,
@@ -70,6 +72,7 @@ async function buildAgentConfig(
     outputParser: input.outputParser,
     readOnlyArgs: input.readOnlyArgs,
     writeArgs: input.writeArgs,
+    modelArgs: input.modelArgs ?? existing?.modelArgs,
     defaultModel: input.defaultModel?.trim() || undefined,
     preferredEffort: input.preferredEffort ?? existing?.preferredEffort,
     env: input.env,
@@ -170,6 +173,7 @@ export async function createServer(options?: {
       worktreeBranch: worktreeInfo?.worktreeBranch,
       baseBranch: worktreeInfo?.baseBranch,
       executionEffort: body.executionEffort,
+      memberModelChoices: body.memberModelChoices,
       routineId: body.routineId,
       status: 'briefing',
       memberIds: body.memberIds,
@@ -342,6 +346,7 @@ export async function createServer(options?: {
         outputParser: req.body.outputParser ?? existing.outputParser,
         readOnlyArgs: req.body.readOnlyArgs ?? existing.readOnlyArgs,
         writeArgs: req.body.writeArgs ?? existing.writeArgs,
+        modelArgs: req.body.modelArgs ?? existing.modelArgs,
         defaultModel:
           req.body.defaultModel !== undefined ? req.body.defaultModel : existing.defaultModel,
         preferredEffort:
@@ -407,6 +412,16 @@ export async function createServer(options?: {
       adaptersDir: path.join(db.dataDir, 'adapters'),
     };
   });
+
+  app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
+    '/api/agents/:id/models',
+    async (req, reply) => {
+      const agent = db.getAgent(req.params.id);
+      if (!agent) return reply.code(404).send({ error: '未找到该 CLI 成员' });
+      const catalog = await discoverAgentModelCatalog(agent, req.query.refresh === 'true');
+      return { catalog };
+    },
+  );
 
   app.post<{ Params: { id: string } }>('/api/agents/:id/test', async (req, reply) => {
     const agent = db.getAgent(req.params.id);
@@ -552,6 +567,7 @@ export async function createServer(options?: {
         workspaceDir: body.workspaceDir,
         useWorktree: Boolean(body.useWorktree),
         executionEffort: body.executionEffort,
+        memberModelChoices: body.memberModelChoices,
         memberIds: body.memberIds,
         facilitatorId: body.facilitatorId,
         autoStartNegotiation: body.autoStartNegotiation,
@@ -696,7 +712,7 @@ export async function createServer(options?: {
   app.patch<{ Params: { id: string }; Body: { executionEffort?: ReasoningEffort | null } }>(
     '/api/rooms/:id/effort',
     async (req, reply) => {
-      const allowed = new Set(['auto', 'low', 'medium', 'high', 'xhigh']);
+      const allowed = new Set(['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
       const raw = req.body?.executionEffort;
       const nextEffort =
         raw && allowed.has(raw) ? (raw as ReasoningEffort) : undefined;
@@ -706,6 +722,20 @@ export async function createServer(options?: {
       return { ok: true, room: updated };
     },
   );
+
+  app.patch<{
+    Params: { id: string };
+    Body: { memberModelChoices: Record<string, RoomMemberModelChoice | null> };
+  }>('/api/rooms/:id/member-models', async (req, reply) => {
+    const patch = req.body?.memberModelChoices;
+    if (!patch || typeof patch !== 'object') {
+      return reply.code(400).send({ error: '请提供有效的 memberModelChoices 映射' });
+    }
+    const updated = db.updateRoomMemberModels(req.params.id, patch);
+    if (!updated) return reply.code(404).send({ error: '任务群不存在' });
+    hub.broadcast({ type: 'room:updated', room: updated });
+    return { ok: true, room: updated };
+  });
 
   app.post<{ Params: { id: string }; Body: { feedback?: string } }>(
     '/api/rooms/:id/negotiate',
@@ -782,7 +812,13 @@ export async function createServer(options?: {
 
   app.post<{
     Params: { id: string };
-    Body: { content?: string; renegotiate?: boolean; attachments?: AttachmentItem[] };
+    Body: {
+      content?: string;
+      renegotiate?: boolean;
+      attachments?: AttachmentItem[];
+      modelOverride?: string;
+      effortOverride?: ReasoningEffort;
+    };
   }>('/api/rooms/:id/messages', async (req, reply) => {
     const text = req.body?.content?.trim() ?? '';
     const msgAttachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
@@ -796,6 +832,10 @@ export async function createServer(options?: {
         text,
         Boolean(req.body?.renegotiate),
         msgAttachments,
+        {
+          modelOverride: req.body?.modelOverride,
+          effortOverride: req.body?.effortOverride,
+        },
       );
       return { message };
     } catch (err) {

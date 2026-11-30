@@ -13,6 +13,7 @@ import type {
   ReasoningEffort,
   Room,
   RoomCheckpoint,
+  RoomMemberModelChoice,
   RoomStatus,
   RoutineTask,
   UsageAnalyticsResponse,
@@ -202,6 +203,7 @@ export class AmDatabase {
     `);
 
     // 兼容旧版库文件的平滑增量迁移
+    this.ensureColumn('agents', 'model_args_json', 'TEXT');
     this.ensureColumn('agents', 'default_model', 'TEXT');
     this.ensureColumn('agents', 'preferred_effort', 'TEXT');
     this.ensureColumn('rooms', 'use_worktree', 'INTEGER NOT NULL DEFAULT 0');
@@ -209,7 +211,10 @@ export class AmDatabase {
     this.ensureColumn('rooms', 'worktree_branch', 'TEXT');
     this.ensureColumn('rooms', 'base_branch', 'TEXT');
     this.ensureColumn('rooms', 'execution_effort', 'TEXT');
+    this.ensureColumn('rooms', 'member_models_json', 'TEXT');
     this.ensureColumn('rooms', 'routine_id', 'TEXT');
+    this.ensureColumn('usage_records', 'model_id', 'TEXT');
+    this.ensureColumn('usage_records', 'effort', 'TEXT');
   }
 
   close() {
@@ -230,6 +235,7 @@ export class AmDatabase {
       outputParser: row.output_parser as AgentConfig['outputParser'],
       readOnlyArgs: row.read_only_args_json ? (JSON.parse(String(row.read_only_args_json)) as string[]) : undefined,
       writeArgs: row.write_args_json ? (JSON.parse(String(row.write_args_json)) as string[]) : undefined,
+      modelArgs: row.model_args_json ? (JSON.parse(String(row.model_args_json)) as string[]) : undefined,
       defaultModel: row.default_model ? String(row.default_model) : undefined,
       preferredEffort: row.preferred_effort
         ? (String(row.preferred_effort) as AgentConfig['preferredEffort'])
@@ -276,10 +282,10 @@ export class AmDatabase {
       .prepare(
         `INSERT INTO agents (
           id, name, slug, protocol, command, args_json, prompt_mode, output_parser,
-          read_only_args_json, write_args_json, default_model, preferred_effort, env_json, avatar_color, icon,
+          read_only_args_json, write_args_json, model_args_json, default_model, preferred_effort, env_json, avatar_color, icon,
           capabilities_json, enabled, is_builtin, detected, detected_path, detected_version,
           health_status, health_message, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           name=excluded.name,
           slug=excluded.slug,
@@ -290,6 +296,7 @@ export class AmDatabase {
           output_parser=excluded.output_parser,
           read_only_args_json=excluded.read_only_args_json,
           write_args_json=excluded.write_args_json,
+          model_args_json=excluded.model_args_json,
           default_model=excluded.default_model,
           preferred_effort=excluded.preferred_effort,
           env_json=excluded.env_json,
@@ -316,6 +323,7 @@ export class AmDatabase {
         agent.outputParser,
         agent.readOnlyArgs ? JSON.stringify(agent.readOnlyArgs) : null,
         agent.writeArgs ? JSON.stringify(agent.writeArgs) : null,
+        agent.modelArgs ? JSON.stringify(agent.modelArgs) : null,
         agent.defaultModel ?? null,
         agent.preferredEffort ?? null,
         agent.env ? JSON.stringify(agent.env) : null,
@@ -355,6 +363,9 @@ export class AmDatabase {
       executionEffort: row.execution_effort
         ? (String(row.execution_effort) as Room['executionEffort'])
         : undefined,
+      memberModelChoices: row.member_models_json
+        ? (JSON.parse(String(row.member_models_json)) as Record<string, RoomMemberModelChoice>)
+        : undefined,
       routineId: row.routine_id ? String(row.routine_id) : undefined,
       status: row.status as RoomStatus,
       memberIds: JSON.parse(String(row.member_ids_json)) as string[],
@@ -385,9 +396,9 @@ export class AmDatabase {
       .prepare(
         `INSERT INTO rooms (
           id, title, objective, workspace_dir, use_worktree, worktree_path, worktree_branch,
-          base_branch, execution_effort, routine_id, status, member_ids_json,
+          base_branch, execution_effort, member_models_json, routine_id, status, member_ids_json,
           facilitator_id, current_step_index, plan_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title=excluded.title,
           objective=excluded.objective,
@@ -397,6 +408,7 @@ export class AmDatabase {
           worktree_branch=excluded.worktree_branch,
           base_branch=excluded.base_branch,
           execution_effort=excluded.execution_effort,
+          member_models_json=excluded.member_models_json,
           routine_id=excluded.routine_id,
           status=excluded.status,
           member_ids_json=excluded.member_ids_json,
@@ -415,6 +427,7 @@ export class AmDatabase {
         room.worktreeBranch ?? null,
         room.baseBranch ?? null,
         room.executionEffort ?? null,
+        room.memberModelChoices ? JSON.stringify(room.memberModelChoices) : null,
         room.routineId ?? null,
         room.status,
         JSON.stringify(room.memberIds),
@@ -440,6 +453,7 @@ export class AmDatabase {
           worktree_branch=?,
           base_branch=?,
           execution_effort=?,
+          member_models_json=?,
           routine_id=?,
           status=?,
           member_ids_json=?,
@@ -458,6 +472,7 @@ export class AmDatabase {
         room.worktreeBranch ?? null,
         room.baseBranch ?? null,
         room.executionEffort ?? null,
+        room.memberModelChoices ? JSON.stringify(room.memberModelChoices) : null,
         room.routineId ?? null,
         room.status,
         JSON.stringify(room.memberIds),
@@ -743,10 +758,10 @@ export class AmDatabase {
     this.db
       .prepare(
         `INSERT INTO usage_records (
-          id, room_id, agent_id, agent_name, phase, duration_ms,
+          id, room_id, agent_id, agent_name, phase, model_id, effort, duration_ms,
           input_tokens, output_tokens, cached_input_tokens, exact,
           prompt_chars, output_chars, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         rec.id,
@@ -754,6 +769,8 @@ export class AmDatabase {
         rec.agentId,
         rec.agentName,
         rec.phase,
+        rec.modelId ?? null,
+        rec.effort ?? null,
         rec.durationMs,
         rec.inputTokens,
         rec.outputTokens,
@@ -857,6 +874,36 @@ export class AmDatabase {
     const updated: Room = {
       ...existing,
       executionEffort: effort,
+      updatedAt: new Date().toISOString(),
+    };
+    return this.saveRoom(updated);
+  }
+
+  /** 更新指定房间内某成员或整组的模型/推理覆盖 */
+  updateRoomMemberModels(
+    roomId: string,
+    patch: Record<string, RoomMemberModelChoice | null>,
+  ): Room | undefined {
+    const existing = this.getRoom(roomId);
+    if (!existing) return undefined;
+    const memberSet = new Set(existing.memberIds);
+    const nextMap: Record<string, RoomMemberModelChoice> = {
+      ...(existing.memberModelChoices ?? {}),
+    };
+    for (const [agentId, choice] of Object.entries(patch)) {
+      if (!memberSet.has(agentId)) continue;
+      if (!choice || (!choice.modelId?.trim() && (!choice.effort || choice.effort === 'auto'))) {
+        delete nextMap[agentId];
+      } else {
+        nextMap[agentId] = {
+          modelId: choice.modelId?.trim() || undefined,
+          effort: choice.effort && choice.effort !== 'auto' ? choice.effort : undefined,
+        };
+      }
+    }
+    const updated: Room = {
+      ...existing,
+      memberModelChoices: Object.keys(nextMap).length > 0 ? nextMap : undefined,
       updatedAt: new Date().toISOString(),
     };
     return this.saveRoom(updated);
@@ -967,6 +1014,8 @@ export class AmDatabase {
           agentId,
           agentName,
           phase,
+          modelId: r.model_id ? String(r.model_id) : undefined,
+          effort: r.effort ? String(r.effort) : undefined,
           durationMs,
           inputTokens,
           outputTokens,

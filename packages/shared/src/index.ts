@@ -26,8 +26,36 @@ export interface AgentCapabilities {
   speedTier: SpeedTier;
 }
 
-/** 推理深度档位（供支持推理强度的 CLI/ACP 动态调配） */
-export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high' | 'xhigh';
+/** 推理深度档位（供支持推理强度的 CLI/ACP 动态调配，兼容 Codex max/ultra） */
+export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+
+/** 本机自动发现或推荐的单个可选模型条目 */
+export interface ModelOptionItem {
+  id: string;
+  label: string;
+  source: 'acp' | 'cli' | 'cache' | 'config' | 'preset';
+  description?: string;
+  efforts?: ReasoningEffort[];
+  defaultEffort?: ReasoningEffort;
+}
+
+/** 某个本机 CLI / ACP 成员的可用模型目录快照 */
+export interface AgentModelCatalog {
+  agentId: string;
+  /** 本机配置中识别到的当前原生默认模型（如 ~/.codex/config.toml 或 ACP session/new 返回值） */
+  nativeDefaultModel?: string;
+  nativeDefaultEffort?: ReasoningEffort;
+  sourceLabel: string;
+  supportsModelOverride: boolean;
+  models: ModelOptionItem[];
+  fetchedAt: string;
+}
+
+/** 房间内针对单个成员的模型与推理强度覆盖 */
+export interface RoomMemberModelChoice {
+  modelId?: string;
+  effort?: ReasoningEffort;
+}
 
 /** 单个本地 CLI / ACP 成员配置 */
 export interface AgentConfig {
@@ -41,6 +69,8 @@ export interface AgentConfig {
   outputParser: OutputParser;
   readOnlyArgs?: string[];
   writeArgs?: string[];
+  /** 可选：自定义 CLI 传递模型名称的参数模板，如 ["--model", "{{model}}"] */
+  modelArgs?: string[];
   /** 可选：显式指定的模型标识（留空则沿用本机 CLI 默认配置） */
   defaultModel?: string;
   /** 可选：该成员在正式执行环节偏好的推理强度 */
@@ -70,6 +100,7 @@ export interface UpsertAgentInput {
   outputParser: OutputParser;
   readOnlyArgs?: string[];
   writeArgs?: string[];
+  modelArgs?: string[];
   defaultModel?: string;
   preferredEffort?: ReasoningEffort;
   env?: Record<string, string>;
@@ -107,6 +138,10 @@ export interface WorkflowStep {
   description: string;
   assigneeAgentId: string;
   reviewerAgentId?: string;
+  /** 可选：为该步骤负责人单独指定或拍板固化的模型标识 */
+  assigneeModelId?: string;
+  /** 可选：为该步骤审查员单独指定或拍板固化的模型标识 */
+  reviewerModelId?: string;
   /** 可选：步骤级细粒度权限覆盖（如实现工程师在前期调研步骤保持 read_only） */
   writeAccess?: 'read_only' | 'workspace_write';
   expectedDeliverable: string;
@@ -149,6 +184,8 @@ export interface Room {
   baseBranch?: string;
   /** 本任务群在正式执行与审查阶段的推理档位偏好（例如开启深度攻坚拉满高推理） */
   executionEffort?: ReasoningEffort;
+  /** 本任务群内针对各入座成员单独指定的模型/推理覆盖（agentId -> 选择） */
+  memberModelChoices?: Record<string, RoomMemberModelChoice>;
   /** 若由定时例行任务触发，记录来源 routineId */
   routineId?: string;
   status: RoomStatus;
@@ -189,6 +226,8 @@ export interface CreateRoomInput {
   useWorktree?: boolean;
   /** 本群执行阶段推理强度偏好（如 high / xhigh 开启深度攻坚） */
   executionEffort?: ReasoningEffort;
+  /** 建群时按成员单独指定的本群模型覆盖 */
+  memberModelChoices?: Record<string, RoomMemberModelChoice>;
   memberIds: string[];
   facilitatorId?: string;
   autoStartNegotiation?: boolean;
@@ -378,6 +417,10 @@ export interface UsageRecord {
   agentId: string;
   agentName: string;
   phase: RoomStatus;
+  /** 本次调用实际请求或识别到的模型标识 */
+  modelId?: string;
+  /** 本次调用生效的推理强度档位 */
+  effort?: string;
   durationMs: number;
   inputTokens: number;
   outputTokens: number;

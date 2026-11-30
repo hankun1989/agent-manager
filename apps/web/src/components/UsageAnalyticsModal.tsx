@@ -1441,9 +1441,14 @@ export function UsageAnalyticsModal({
                           <tr key={rec.id} className="hover:bg-[#FCF9F4]">
                             <td className="py-2.5 font-mono text-[11px] text-[#6E5B4D]">{stamp}</td>
                             <td className="py-2.5">
-                              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E6DBCD] bg-[#FAF6F0] px-2.5 py-0.5 text-[11px] font-semibold text-[#3A2B20]">
+                              <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DBCD] bg-[#FAF6F0] px-2 py-0.5 text-[11px] font-semibold text-[#3A2B20]">
                                 {rec.agentName}
                               </span>
+                              {rec.modelId && (
+                                <div className="mt-0.5 truncate font-mono text-[10px] text-[#8C7767]">
+                                  {rec.modelId}
+                                </div>
+                              )}
                             </td>
                             <td className="py-2.5">
                               <div className="max-w-56 truncate font-medium text-[#2E221B]">
