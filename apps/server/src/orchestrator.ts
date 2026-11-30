@@ -1,0 +1,665 @@
+import { runAgent } from '@am/drivers';
+import type {
+  AgentConfig,
+  ArtifactItem,
+  ChatMessage,
+  CollaborationPlan,
+  Room,
+  RoomStatus,
+} from '@am/shared';
+import { nanoid } from 'nanoid';
+import type { AmDatabase } from './db.js';
+import type { EventHub } from './hub.js';
+import {
+  buildMentionReplyPrompt,
+  buildNegotiationPlanPrompt,
+  buildNegotiationRound1Prompt,
+  buildStepExecutionPrompt,
+  buildStepReviewPrompt,
+  normalizeOrFallbackPlan,
+} from './prompts.js';
+
+/**
+ * 群聊 4 阶段状态机编排引擎（Orchestrator）
+ * 负责驱动：协商分工 -> 人类拍板门禁 -> 按步骤持麦执行 & 交叉审查 -> 实时流式推送与中止控制
+ */
+export class RoomOrchestrator {
+  private controllers = new Map<string, AbortController>();
+  private runningRooms = new Set<string>();
+
+  constructor(
+    private db: AmDatabase,
+    private hub: EventHub,
+  ) {}
+
+  isRunning(roomId: string): boolean {
+    return this.runningRooms.has(roomId);
+  }
+
+  private getRoomMembers(room: Room): AgentConfig[] {
+    const members: AgentConfig[] = [];
+    for (const id of room.memberIds) {
+      const a = this.db.getAgent(id);
+      if (a) members.push(a);
+    }
+    return members;
+  }
+
+  private updateRoomStatus(room: Room, patch: Partial<Room>): Room {
+    const next: Room = {
+      ...room,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    this.db.saveRoom(next);
+    this.hub.broadcast({ type: 'room:updated', room: next });
+    return next;
+  }
+
+  private postSystemMessage(
+    room: Room,
+    content: string,
+    kind: ChatMessage['kind'] = 'status',
+    metadata?: Record<string, unknown>,
+  ): ChatMessage {
+    const msg: ChatMessage = {
+      id: `msg_${nanoid(10)}`,
+      roomId: room.id,
+      senderType: 'system',
+      senderId: 'system',
+      senderName: 'AM 群主持',
+      phase: room.status,
+      kind,
+      content,
+      metadata,
+      createdAt: new Date().toISOString(),
+    };
+    this.db.saveMessage(msg);
+    this.hub.broadcast({ type: 'message:created', message: msg });
+    return msg;
+  }
+
+  /**
+   * 统一调用单个 Agent，并在执行过程中将流式正文和思考过程实时推送到群聊界面
+   */
+  private async invokeAgentToChat(params: {
+    room: Room;
+    agent: AgentConfig;
+    prompt: string;
+    accessMode: 'read_only' | 'workspace_write';
+    kind: ChatMessage['kind'];
+    roleBadge?: string;
+    signal: AbortSignal;
+    silentDraft?: boolean;
+  }): Promise<{ message?: ChatMessage; content: string; thinking: string }> {
+    const { room, agent, prompt, accessMode, kind, roleBadge, signal, silentDraft } = params;
+
+    let msg: ChatMessage | undefined;
+    if (!silentDraft) {
+      msg = {
+        id: `msg_${nanoid(10)}`,
+        roomId: room.id,
+        senderType: 'agent',
+        senderId: agent.id,
+        senderName: agent.name,
+        roleBadge,
+        phase: room.status,
+        kind,
+        content: '',
+        thinking: '',
+        createdAt: new Date().toISOString(),
+      };
+      this.db.saveMessage(msg);
+      this.hub.broadcast({ type: 'message:created', message: msg });
+    }
+
+    const res = await runAgent({
+      agent,
+      prompt,
+      cwd: room.workspaceDir || process.cwd(),
+      accessMode,
+      signal,
+      onDelta: (delta) => {
+        if (!msg) return;
+        if (delta.contentDelta) msg.content += delta.contentDelta;
+        if (delta.thinkingDelta) msg.thinking = (msg.thinking ?? '') + delta.thinkingDelta;
+        this.hub.broadcast({
+          type: 'message:delta',
+          roomId: room.id,
+          messageId: msg.id,
+          contentDelta: delta.contentDelta,
+          thinkingDelta: delta.thinkingDelta,
+        });
+      },
+    });
+
+    if (msg) {
+      msg.content = res.content || msg.content || '（该成员未返回正文输出）';
+      msg.thinking = res.thinking || msg.thinking || undefined;
+      this.db.saveMessage(msg);
+      this.hub.broadcast({ type: 'message:completed', message: msg });
+    }
+
+    return { message: msg, content: res.content, thinking: res.thinking };
+  }
+
+  /**
+   * 阶段 2：启动或带用户意见重新启动「自主协商分工」
+   */
+  startNegotiation(roomId: string, userFeedback?: string): void {
+    if (this.runningRooms.has(roomId)) {
+      throw new Error('该工作群正在执行任务，请先暂停后再触发新的协商');
+    }
+    const room = this.db.getRoom(roomId);
+    if (!room) throw new Error('任务群不存在');
+
+    const members = this.getRoomMembers(room);
+    if (members.length === 0) {
+      throw new Error('群内没有可用成员，请先添加或启用本机 CLI 成员');
+    }
+
+    const controller = new AbortController();
+    this.controllers.set(roomId, controller);
+    this.runningRooms.add(roomId);
+
+    void this.runNegotiationFlow(room, members, controller.signal, userFeedback).finally(() => {
+      this.controllers.delete(roomId);
+      this.runningRooms.delete(roomId);
+    });
+  }
+
+  private async runNegotiationFlow(
+    initialRoom: Room,
+    members: AgentConfig[],
+    signal: AbortSignal,
+    userFeedback?: string,
+  ) {
+    let room = this.updateRoomStatus(initialRoom, { status: 'negotiating' });
+
+    try {
+      this.postSystemMessage(
+        room,
+        userFeedback
+          ? `收到你的调整意见，已召集 ${members.map((m) => m.name).join('、')} 按只读模式重新商量角色分工…`
+          : `任务已发布！正在召集 **${members.map((m) => m.name).join('、')}**（共 ${members.length} 位成员）查看各自能力画像并商量分工方案（只读安全模式）…`,
+      );
+
+      // 第 1 轮：群成员依次结合能力与前序同事意见发表分工自荐
+      const proposals: Array<{ senderName: string; content: string }> = [];
+      for (const member of members) {
+        if (signal.aborted) throw new Error('协商已暂停');
+        try {
+          const prompt = buildNegotiationRound1Prompt({
+            room,
+            self: member,
+            members,
+            priorProposals: proposals,
+            userFeedback,
+          });
+          const res = await this.invokeAgentToChat({
+            room,
+            agent: member,
+            prompt,
+            accessMode: 'read_only',
+            kind: 'proposal',
+            roleBadge: '协商自荐中',
+            signal,
+          });
+          proposals.push({ senderName: member.name, content: res.content });
+        } catch (err) {
+          if (signal.aborted) throw err;
+          const errText = err instanceof Error ? err.message : String(err);
+          this.postSystemMessage(room, `${member.name} 在协商发言时遇到异常（已跳过继续）：${errText}`, 'error');
+        }
+      }
+
+      if (signal.aborted) throw new Error('协商已暂停');
+
+      // 第 2 轮：由议程整理员（默认首位可用成员或指定 facilitator）收敛为结构化分工草案
+      const facilitator =
+        members.find((m) => m.id === room.facilitatorId) ??
+        members.find((m) => proposals.some((p) => p.senderName === m.name)) ??
+        members[0];
+
+      this.postSystemMessage(
+        room,
+        `第一轮讨论完成！正在由 **${facilitator.name}** 汇总各方意见，生成结构化《角色与流程草案》待你拍板…`,
+      );
+
+      let rawPlanOutput = '';
+      try {
+        const planPrompt = buildNegotiationPlanPrompt({
+          room,
+          facilitator,
+          members,
+          proposals,
+          userFeedback,
+          previousPlan: room.plan,
+        });
+        const planRes = await this.invokeAgentToChat({
+          room,
+          agent: facilitator,
+          prompt: planPrompt,
+          accessMode: 'read_only',
+          kind: 'text',
+          roleBadge: '议程整理',
+          signal,
+          silentDraft: true,
+        });
+        rawPlanOutput = planRes.content;
+      } catch (err) {
+        if (signal.aborted) throw err;
+        // 整理员失败时走本地兜底方案生成，不让流程中断
+        rawPlanOutput = '';
+      }
+
+      const nextVersion = (room.plan?.version ?? 0) + 1;
+      const plan = normalizeOrFallbackPlan(rawPlanOutput, members, room, nextVersion);
+
+      room = this.updateRoomStatus(room, {
+        status: 'pending_approval',
+        plan,
+        currentStepIndex: 0,
+      });
+
+      // 把分工草案同时存入群聊拍板卡片 + 右侧产物库
+      const cardMsg: ChatMessage = {
+        id: `msg_${nanoid(10)}`,
+        roomId: room.id,
+        senderType: 'system',
+        senderId: facilitator.id,
+        senderName: `${facilitator.name} · 草案汇总`,
+        roleBadge: `方案 v${plan.version}`,
+        phase: 'pending_approval',
+        kind: 'plan_card',
+        content: plan.summary,
+        metadata: { plan },
+        createdAt: new Date().toISOString(),
+      };
+      this.db.saveMessage(cardMsg);
+      this.hub.broadcast({ type: 'message:created', message: cardMsg });
+
+      const planArtifact: ArtifactItem = {
+        id: `art_${nanoid(8)}`,
+        roomId: room.id,
+        authorAgentId: facilitator.id,
+        authorName: facilitator.name,
+        title: `分工协作方案 v${plan.version}`,
+        kind: 'plan',
+        content: this.renderPlanMarkdown(plan),
+        createdAt: new Date().toISOString(),
+      };
+      this.db.saveArtifact(planArtifact);
+      this.hub.broadcast({ type: 'artifact:created', artifact: planArtifact });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const nextStatus: RoomStatus = signal.aborted ? 'paused' : 'briefing';
+      room = this.updateRoomStatus(room, { status: nextStatus });
+      this.postSystemMessage(
+        room,
+        signal.aborted ? '协商已被你暂停。你可以随时调整成员或重新发起协商。' : `协商未能完成：${msg}`,
+        signal.aborted ? 'status' : 'error',
+      );
+    }
+  }
+
+  /**
+   * 人类微调草案（尚未拍板前或暂停时）
+   */
+  updatePlan(roomId: string, plan: CollaborationPlan): Room {
+    const room = this.db.getRoom(roomId);
+    if (!room) throw new Error('任务群不存在');
+    return this.updateRoomStatus(room, { plan });
+  }
+
+  /**
+   * 阶段 3 -> 4：人类拍板批准方案，锁定角色并按流程开始干活
+   */
+  approveAndExecute(roomId: string, updatedPlan?: CollaborationPlan): Room {
+    if (this.runningRooms.has(roomId)) {
+      throw new Error('该工作群已在运行中');
+    }
+    const existing = this.db.getRoom(roomId);
+    if (!existing) throw new Error('任务群不存在');
+
+    const basePlan = updatedPlan ?? existing.plan;
+    if (!basePlan || basePlan.steps.length === 0) {
+      throw new Error('当前没有可批准的分工方案，请先发起群内协商');
+    }
+
+    const approvedPlan: CollaborationPlan = {
+      ...basePlan,
+      approved: true,
+      approvedAt: new Date().toISOString(),
+      steps: basePlan.steps.map((s, idx) => ({
+        ...s,
+        order: idx + 1,
+        status: s.status === 'done' ? 'done' : 'pending',
+      })),
+    };
+
+    const room = this.updateRoomStatus(existing, {
+      status: 'executing',
+      plan: approvedPlan,
+      currentStepIndex: Math.max(
+        0,
+        approvedPlan.steps.findIndex((s) => s.status !== 'done'),
+      ),
+    });
+
+    this.postSystemMessage(
+      room,
+      `你已拍板批准 **分工方案 v${approvedPlan.version}**！角色与权限已锁定，开始按流程推进（共 ${approvedPlan.steps.length} 个环节）。`,
+    );
+
+    this.launchExecutionLoop(room);
+    return room;
+  }
+
+  /** 从暂停状态恢复继续执行剩余环节 */
+  resumeRoom(roomId: string): Room {
+    if (this.runningRooms.has(roomId)) {
+      throw new Error('该工作群已在运行中');
+    }
+    const existing = this.db.getRoom(roomId);
+    if (!existing) throw new Error('任务群不存在');
+    if (!existing.plan?.approved) {
+      this.startNegotiation(roomId);
+      return this.db.getRoom(roomId)!;
+    }
+
+    const room = this.updateRoomStatus(existing, { status: 'executing' });
+    this.postSystemMessage(room, '已恢复执行，继续推进未完成的环节…');
+    this.launchExecutionLoop(room);
+    return room;
+  }
+
+  /** 随时暂停正在运行的 CLI 进程 */
+  pauseRoom(roomId: string): Room {
+    const controller = this.controllers.get(roomId);
+    if (controller) {
+      controller.abort();
+    }
+    const existing = this.db.getRoom(roomId);
+    if (!existing) throw new Error('任务群不存在');
+    const room = this.updateRoomStatus(existing, { status: 'paused' });
+    return room;
+  }
+
+  private launchExecutionLoop(room: Room) {
+    const controller = new AbortController();
+    this.controllers.set(room.id, controller);
+    this.runningRooms.add(room.id);
+
+    void this.runExecutionLoop(room.id, controller.signal).finally(() => {
+      this.controllers.delete(room.id);
+      this.runningRooms.delete(room.id);
+    });
+  }
+
+  private async runExecutionLoop(roomId: string, signal: AbortSignal) {
+    let room = this.db.getRoom(roomId);
+    if (!room || !room.plan) return;
+
+    try {
+      const steps = [...room.plan.steps];
+
+      for (let i = 0; i < steps.length; i += 1) {
+        const step = steps[i];
+        if (step.status === 'done' || step.status === 'skipped') continue;
+        if (signal.aborted) throw new Error('执行已暂停');
+
+        const assignee = this.db.getAgent(step.assigneeAgentId);
+        if (!assignee) {
+          steps[i] = { ...step, status: 'failed' };
+          room = this.updateRoomStatus(room, {
+            currentStepIndex: i,
+            plan: { ...room.plan!, steps },
+          });
+          this.postSystemMessage(room, `第 ${step.order} 步负责人已不存在，步骤标记失败。`, 'error');
+          continue;
+        }
+
+        const role = room.plan!.roles.find((r) => r.agentId === assignee.id);
+        steps[i] = { ...step, status: 'running', startedAt: new Date().toISOString() };
+        room = this.updateRoomStatus(room, {
+          currentStepIndex: i,
+          plan: { ...room.plan!, steps },
+        });
+
+        this.postSystemMessage(
+          room,
+          `**第 ${step.order}/${steps.length} 步「${step.title}」启动** — 交由 **${assignee.name}**（${role?.roleTitle ?? '执行成员'}）负责，预期产出：${step.expectedDeliverable}`,
+          'step_start',
+          { stepId: step.id, order: step.order, assigneeAgentId: assignee.id },
+        );
+
+        const priorArtifacts = this.db.listArtifacts(room.id);
+        const recentUserNotes = this.db
+          .listMessages(room.id)
+          .filter((m) => m.senderType === 'user')
+          .slice(-5);
+
+        const execPrompt = buildStepExecutionPrompt({
+          room,
+          agent: assignee,
+          role,
+          step: steps[i],
+          plan: room.plan!,
+          priorArtifacts,
+          recentUserNotes,
+        });
+
+        const accessMode =
+          role?.writeAccess === 'workspace_write' && room.workspaceDir
+            ? 'workspace_write'
+            : 'read_only';
+
+        const result = await this.invokeAgentToChat({
+          room,
+          agent: assignee,
+          prompt: execPrompt,
+          accessMode,
+          kind: 'step_output',
+          roleBadge: role?.roleTitle ?? '执行成员',
+          signal,
+        });
+
+        const artifact: ArtifactItem = {
+          id: `art_${nanoid(8)}`,
+          roomId: room.id,
+          stepId: step.id,
+          authorAgentId: assignee.id,
+          authorName: assignee.name,
+          title: `步骤 ${step.order}：${step.title}`,
+          kind: 'markdown',
+          content: result.content,
+          createdAt: new Date().toISOString(),
+        };
+        this.db.saveArtifact(artifact);
+        this.hub.broadcast({ type: 'artifact:created', artifact });
+
+        // 若本环节配置了审查员，自动拉起只读交叉审查
+        if (step.reviewerAgentId && step.reviewerAgentId !== assignee.id && !signal.aborted) {
+          const reviewer = this.db.getAgent(step.reviewerAgentId);
+          if (reviewer) {
+            const reviewerRole = room.plan!.roles.find((r) => r.agentId === reviewer.id);
+            this.postSystemMessage(
+              room,
+              `@${reviewer.slug} 请以只读模式审查 **${assignee.name}** 刚提交的第 ${step.order} 步成果。`,
+            );
+            const reviewPrompt = buildStepReviewPrompt({
+              room,
+              reviewer,
+              reviewerRole,
+              step: steps[i],
+              assigneeName: assignee.name,
+              deliverableContent: result.content,
+            });
+            try {
+              const reviewRes = await this.invokeAgentToChat({
+                room,
+                agent: reviewer,
+                prompt: reviewPrompt,
+                accessMode: 'read_only',
+                kind: 'text',
+                roleBadge: reviewerRole?.roleTitle ?? '质量审查',
+                signal,
+              });
+              const reviewArt: ArtifactItem = {
+                id: `art_${nanoid(8)}`,
+                roomId: room.id,
+                stepId: step.id,
+                authorAgentId: reviewer.id,
+                authorName: reviewer.name,
+                title: `审查报告 · 步骤 ${step.order}`,
+                kind: 'report',
+                content: reviewRes.content,
+                createdAt: new Date().toISOString(),
+              };
+              this.db.saveArtifact(reviewArt);
+              this.hub.broadcast({ type: 'artifact:created', artifact: reviewArt });
+            } catch (reviewErr) {
+              if (signal.aborted) throw reviewErr;
+              const txt = reviewErr instanceof Error ? reviewErr.message : String(reviewErr);
+              this.postSystemMessage(room, `${reviewer.name} 审查环节异常（不影响推进）：${txt}`, 'error');
+            }
+          }
+        }
+
+        steps[i] = {
+          ...steps[i],
+          status: 'done',
+          finishedAt: new Date().toISOString(),
+          artifactId: artifact.id,
+        };
+        room = this.updateRoomStatus(room, {
+          currentStepIndex: i,
+          plan: { ...room.plan!, steps },
+        });
+      }
+
+      room = this.updateRoomStatus(room, { status: 'completed' });
+      this.postSystemMessage(
+        room,
+        `全部 ${steps.length} 个环节已完成！所有交付物已沉淀在右侧「产物」面板中。你仍可以随时在群里 @任意成员 继续追问或追加新需求。`,
+      );
+    } catch (err) {
+      const latest = this.db.getRoom(roomId) ?? room;
+      const msg = err instanceof Error ? err.message : String(err);
+      const nextStatus: RoomStatus = 'paused';
+      const updatedSteps = latest.plan?.steps.map((s) =>
+        s.status === 'running' ? { ...s, status: 'pending' as const } : s,
+      );
+      room = this.updateRoomStatus(latest, {
+        status: nextStatus,
+        plan: latest.plan && updatedSteps ? { ...latest.plan, steps: updatedSteps } : latest.plan,
+      });
+      this.postSystemMessage(
+        room,
+        signal.aborted
+          ? '已暂停当前执行流程。你可以补充指令后点击“继续执行”，或重新协商分工。'
+          : `执行中断并已暂停：${msg}`,
+        signal.aborted ? 'status' : 'error',
+      );
+    }
+  }
+
+  /**
+   * 处理用户在群里发出的消息：支持 @slug 定向持麦对话，或在待拍板阶段按意见重议
+   */
+  async handleUserMessage(roomId: string, content: string, triggerRenegotiate = false): Promise<ChatMessage> {
+    const room = this.db.getRoom(roomId);
+    if (!room) throw new Error('任务群不存在');
+
+    const userMsg: ChatMessage = {
+      id: `msg_${nanoid(10)}`,
+      roomId: room.id,
+      senderType: 'user',
+      senderId: 'user',
+      senderName: '你',
+      phase: room.status,
+      kind: 'text',
+      content: content.trim(),
+      createdAt: new Date().toISOString(),
+    };
+    this.db.saveMessage(userMsg);
+    this.hub.broadcast({ type: 'message:created', message: userMsg });
+
+    // 如果用户明确要求重议分工，或在 pending_approval 状态下没 @特定成员且选择重议
+    if (triggerRenegotiate && !this.runningRooms.has(roomId)) {
+      this.startNegotiation(roomId, content.trim());
+      return userMsg;
+    }
+
+    // 检查是否 @提及 了群内某位成员（例如 @codex / @antigravity）
+    const members = this.getRoomMembers(room);
+    const mentioned = members.filter((m) =>
+      new RegExp(`@${m.slug}(?:\\b|\\s|$|，|。|,)`, 'i').test(content),
+    );
+
+    if (mentioned.length > 0 && !this.runningRooms.has(roomId)) {
+      const controller = new AbortController();
+      this.controllers.set(roomId, controller);
+      this.runningRooms.add(roomId);
+
+      void (async () => {
+        try {
+          const recent = this.db.listMessages(room.id);
+          for (const target of mentioned) {
+            if (controller.signal.aborted) break;
+            const role = room.plan?.roles.find((r) => r.agentId === target.id);
+            const prompt = buildMentionReplyPrompt({
+              room,
+              agent: target,
+              role,
+              recentMessages: recent,
+              userMessage: content,
+            });
+            const accessMode =
+              room.status === 'executing' && role?.writeAccess === 'workspace_write' && room.workspaceDir
+                ? 'workspace_write'
+                : 'read_only';
+            await this.invokeAgentToChat({
+              room,
+              agent: target,
+              prompt,
+              accessMode,
+              kind: 'text',
+              roleBadge: role?.roleTitle,
+              signal: controller.signal,
+            });
+          }
+        } catch (err) {
+          if (!controller.signal.aborted) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.postSystemMessage(room, `定向回复出错：${msg}`, 'error');
+          }
+        } finally {
+          this.controllers.delete(roomId);
+          this.runningRooms.delete(roomId);
+        }
+      })();
+    }
+
+    return userMsg;
+  }
+
+  private renderPlanMarkdown(plan: CollaborationPlan): string {
+    const rolesMd = plan.roles
+      .map(
+        (r) =>
+          `- **${r.agentName}** → \`${r.roleTitle}\`（${
+            r.writeAccess === 'workspace_write' ? '可写工作区' : '只读'
+          }）：${r.responsibilities}`,
+      )
+      .join('\n');
+    const stepsMd = plan.steps
+      .map(
+        (s) =>
+          `${s.order}. **${s.title}**\n   - 说明：${s.description}\n   - 预期产出：${s.expectedDeliverable}`,
+      )
+      .join('\n');
+    return `## 协作策略\n${plan.summary}\n\n> ${plan.rationale}\n\n## 动态角色分工\n${rolesMd}\n\n## 执行流程\n${stepsMd}`;
+  }
+}

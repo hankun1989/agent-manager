@@ -1,0 +1,30 @@
+{
+  "name": "agent-manager",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agent Manager (AM) — 本地多 CLI Agent 动态协商工作群",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "bin": {
+    "am": "./apps/server/dist/cli.js"
+  },
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,magenta \"npm run dev -w @am/server\" \"npm run dev -w @am/web\"",
+    "dev:server": "npm run dev -w @am/server",
+    "dev:web": "npm run dev -w @am/web",
+    "build": "npm run build -w @am/shared && npm run build -w @am/drivers && npm run build -w @am/server && npm run build -w @am/web",
+    "typecheck": "npm run typecheck -w @am/shared && npm run typecheck -w @am/drivers && npm run typecheck -w @am/server && npm run typecheck -w @am/web",
+    "test": "npm run test -w @am/drivers && npm run test -w @am/server"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.8.2"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

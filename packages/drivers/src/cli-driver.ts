@@ -1,0 +1,217 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { parseStreamLine, stripAnsi } from './parsers.js';
+import type { DriverRunOptions, DriverRunResult } from './types.js';
+
+/** 构造带常见本机 CLI 目录的完整 PATH，确保守护进程/Electron 下总能找到本机工具 */
+export function buildAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+  const home = os.homedir();
+  const extraPaths = [
+    path.join(home, '.local', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+    '/bin',
+  ];
+  const currentPath = process.env.PATH ?? '';
+  const mergedPath = Array.from(new Set([...extraPaths, ...currentPath.split(':').filter(Boolean)])).join(':');
+  return {
+    ...process.env,
+    PATH: mergedPath,
+    NO_COLOR: '1',
+    TERM: 'dumb',
+    ...(extraEnv ?? {}),
+  };
+}
+
+/**
+ * 渲染参数模板中的占位符（{{prompt}} / {{cwd}} / {{promptFile}}）
+ */
+export function buildCliArgs(
+  rawArgs: string[],
+  vars: { prompt: string; cwd: string; promptFile?: string },
+  modeArgs?: string[],
+): string[] {
+  const replaceOne = (arg: string): string =>
+    arg
+      .replaceAll('{{prompt}}', vars.prompt)
+      .replaceAll('{{cwd}}', vars.cwd)
+      .replaceAll('{{promptFile}}', vars.promptFile ?? '');
+
+  const combined = [...rawArgs];
+  // 将只读/写权限附加参数插在最前或 {{modeArgs}} 位置
+  const modeSlot = combined.indexOf('{{modeArgs}}');
+  if (modeSlot !== -1) {
+    combined.splice(modeSlot, 1, ...(modeArgs ?? []));
+  } else if (modeArgs && modeArgs.length > 0) {
+    // 若首参数是子命令（如 exec），则插在子命令之后；否则插在最前
+    const insertIdx = combined.length > 0 && !combined[0].startsWith('-') ? 1 : 0;
+    combined.splice(insertIdx, 0, ...modeArgs);
+  }
+
+  return combined.map(replaceOne);
+}
+
+/**
+ * Headless CLI 统一驱动：支持 arg / stdin / file 传参，支持 JSONL 与纯文本实时流式解析
+ */
+export async function runCliDriver(options: DriverRunOptions): Promise<DriverRunResult> {
+  const { agent, prompt, cwd, accessMode, onDelta, signal } = options;
+  const timeoutMs = options.timeoutMs ?? 5 * 60 * 1000;
+  const start = Date.now();
+
+  let tempPromptFile: string | undefined;
+  if (agent.promptMode === 'file') {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'am-prompt-'));
+    tempPromptFile = path.join(tmpDir, 'prompt.txt');
+    await fs.writeFile(tempPromptFile, prompt, 'utf8');
+  }
+
+  const modeArgs = accessMode === 'read_only' ? agent.readOnlyArgs : agent.writeArgs;
+  const args = buildCliArgs(agent.args, { prompt, cwd, promptFile: tempPromptFile }, modeArgs);
+
+  try {
+    return await new Promise<DriverRunResult>((resolve, reject) => {
+      const child = spawn(agent.command, args, {
+        cwd: cwd || process.cwd(),
+        env: buildAugmentedEnv(agent.env),
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+
+      let content = '';
+      let thinking = '';
+      let lastSnapshot = '';
+      let rawStdoutFallback = '';
+      let stderrBuf = '';
+      let stdoutLineBuf = '';
+      let rawEventsCount = 0;
+      let settled = false;
+
+      const finish = (err?: Error, code = 0) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        if (err) {
+          reject(err);
+          return;
+        }
+        // 优先使用结构化流内容 / 快照，否则优雅回退到清洗后的纯文本 stdout
+        const finalContent = (content.trim() || lastSnapshot.trim() || stripAnsi(rawStdoutFallback).trim());
+        resolve({
+          content: finalContent || (stderrBuf.trim() ? `[无正文输出，stderr 摘要]\n${stripAnsi(stderrBuf).trim()}` : ''),
+          thinking: thinking.trim(),
+          exitCode: code,
+          durationMs: Date.now() - start,
+          rawEventsCount,
+        });
+      };
+
+      const onAbort = () => {
+        child.kill('SIGTERM');
+        setTimeout(() => {
+          if (!child.killed) child.kill('SIGKILL');
+        }, 1500);
+        finish(new Error('任务已被用户中止'));
+      };
+
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      const timer = setTimeout(() => {
+        child.kill('SIGTERM');
+        finish(new Error(`${agent.name} 执行超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`));
+      }, timeoutMs);
+
+      const processLine = (line: string) => {
+        if (!line.trim()) return;
+        rawEventsCount += 1;
+        const parsed = parseStreamLine(agent.outputParser, line);
+        if (parsed.thinkingDelta) {
+          thinking += parsed.thinkingDelta;
+          onDelta?.({ thinkingDelta: parsed.thinkingDelta });
+        }
+        if (parsed.contentDelta) {
+          content += parsed.contentDelta;
+          onDelta?.({ contentDelta: parsed.contentDelta });
+        }
+        if (parsed.finalSnapshot) {
+          // 若此前没有收到流式正文增量，则把 snapshot 推送给前端
+          if (!content.trim() && parsed.finalSnapshot !== lastSnapshot) {
+            const deltaText = parsed.finalSnapshot.startsWith(lastSnapshot)
+              ? parsed.finalSnapshot.slice(lastSnapshot.length)
+              : parsed.finalSnapshot;
+            if (deltaText) {
+              onDelta?.({ contentDelta: deltaText });
+            }
+          }
+          lastSnapshot = parsed.finalSnapshot;
+        }
+        if (!parsed.recognized) {
+          rawStdoutFallback += `${line}\n`;
+        }
+      };
+
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        if (agent.outputParser === 'plain_text') {
+          const clean = stripAnsi(chunk);
+          content += clean;
+          rawEventsCount += 1;
+          onDelta?.({ contentDelta: clean });
+          return;
+        }
+
+        stdoutLineBuf += chunk;
+        const lines = stdoutLineBuf.split('\n');
+        stdoutLineBuf = lines.pop() ?? '';
+        for (const line of lines) {
+          processLine(line);
+        }
+      });
+
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (chunk: string) => {
+        stderrBuf += chunk;
+      });
+
+      child.on('error', (err) => {
+        finish(new Error(`启动 ${agent.name} (${agent.command}) 失败：${err.message}`));
+      });
+
+      child.on('close', (code) => {
+        if (stdoutLineBuf.trim() && agent.outputParser !== 'plain_text') {
+          processLine(stdoutLineBuf);
+        }
+        const exitCode = code ?? 0;
+        if (exitCode !== 0 && !content.trim() && !lastSnapshot.trim() && !rawStdoutFallback.trim()) {
+          finish(
+            new Error(
+              `${agent.name} 退出码 ${exitCode}${stderrBuf.trim() ? `：${stripAnsi(stderrBuf).trim().slice(0, 400)}` : ''}`,
+            ),
+            exitCode,
+          );
+          return;
+        }
+        finish(undefined, exitCode);
+      });
+
+      // stdin 模式写入提示词后关闭输入流；其余模式立刻关闭 stdin 防止子进程等待输入
+      if (agent.promptMode === 'stdin') {
+        child.stdin.write(prompt, 'utf8');
+      }
+      child.stdin.end();
+    });
+  } finally {
+    if (tempPromptFile) {
+      await fs.rm(path.dirname(tempPromptFile), { recursive: true, force: true }).catch(() => {});
+    }
+  }
+}

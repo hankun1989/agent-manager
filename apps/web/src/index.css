@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+@layer base {
+  * {
+    border-color: rgba(148, 163, 184, 0.14);
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+  }
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.22);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(148, 163, 184, 0.38);
+  }
+}
+
+/* 群聊 Markdown 精致排版 */
+.am-markdown {
+  font-size: 0.9rem;
+  line-height: 1.65;
+  color: #e2e8f0;
+  word-break: break-word;
+}
+.am-markdown p {
+  margin-bottom: 0.55rem;
+}
+.am-markdown p:last-child {
+  margin-bottom: 0;
+}
+.am-markdown h1,
+.am-markdown h2,
+.am-markdown h3 {
+  font-weight: 600;
+  color: #f8fafc;
+  margin-top: 0.9rem;
+  margin-bottom: 0.45rem;
+}
+.am-markdown h2 {
+  font-size: 1rem;
+}
+.am-markdown h3 {
+  font-size: 0.92rem;
+}
+.am-markdown ul,
+.am-markdown ol {
+  padding-left: 1.25rem;
+  margin-bottom: 0.55rem;
+}
+.am-markdown ul {
+  list-style: disc;
+}
+.am-markdown ol {
+  list-style: decimal;
+}
+.am-markdown li {
+  margin-bottom: 0.2rem;
+}
+.am-markdown code {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 0.35rem;
+  padding: 0.1rem 0.35rem;
+  font-size: 0.82rem;
+  color: #93c5fd;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.am-markdown pre {
+  background: #090c12;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 0.6rem;
+  padding: 0.75rem 0.9rem;
+  overflow-x: auto;
+  margin: 0.6rem 0;
+}
+.am-markdown pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #cbd5e1;
+}
+.am-markdown blockquote {
+  border-left: 3px solid rgba(99, 102, 241, 0.6);
+  padding-left: 0.75rem;
+  color: #94a3b8;
+  margin: 0.5rem 0;
+}
+.am-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.6rem 0;
+  font-size: 0.82rem;
+}
+.am-markdown th,
+.am-markdown td {
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  padding: 0.4rem 0.6rem;
+  text-align: left;
+}
+.am-markdown th {
+  background: rgba(30, 41, 59, 0.6);
+  color: #f8fafc;
+}
