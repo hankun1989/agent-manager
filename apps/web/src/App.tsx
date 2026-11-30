@@ -15,6 +15,7 @@ import {
   BarChart3,
   Brain,
   CalendarClock,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -31,12 +32,16 @@ import {
   Paperclip,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Send,
   Settings2,
   Trash2,
   Upload,
+  UserMinus,
+  UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
@@ -117,6 +122,8 @@ export function App() {
   const [inputText, setInputText] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<AttachmentItem[]>([]);
   const [showPathBar, setShowPathBar] = useState(false);
+  const [showMemberBar, setShowMemberBar] = useState(false);
+  const [memberBusyId, setMemberBusyId] = useState<string | null>(null);
   const [pathInput, setPathInput] = useState('');
   const [attachBusy, setAttachBusy] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -330,7 +337,41 @@ export function App() {
       .filter((a): a is AgentConfig => Boolean(a));
   }, [activeRoom, agents]);
 
+  const activeMemberIdSet = useMemo(
+    () => new Set(activeRoom?.memberIds ?? []),
+    [activeRoom?.memberIds],
+  );
+
+  /** 在家（已启用）但尚未加入当前任务群的小伙伴 */
+  const availableToJoinAgents = useMemo(() => {
+    if (!activeRoom) return [];
+    return enabledAgents.filter((a) => !activeMemberIdSet.has(a.id));
+  }, [activeRoom, enabledAgents, activeMemberIdSet]);
+
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+
+  /** 一键拉新成员进当前任务群 / 将某成员请出当前任务群 */
+  const handleToggleRoomMember = async (agentId: string, renegotiate = false) => {
+    if (!activeRoom || memberBusyId) return;
+    const inRoom = activeRoom.memberIds.includes(agentId);
+    if (inRoom && activeRoom.memberIds.length <= 1) {
+      window.alert('当前任务群至少需要保留 1 位 CLI 成员哦～如果要换人，请先把新成员点进来，再移出旧成员。');
+      return;
+    }
+    const nextMemberIds = inRoom
+      ? activeRoom.memberIds.filter((id) => id !== agentId)
+      : [...activeRoom.memberIds, agentId];
+
+    setMemberBusyId(agentId);
+    try {
+      const { room } = await api.updateRoomMembers(activeRoom.id, nextMemberIds, renegotiate);
+      setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
+    } catch (err) {
+      window.alert(`调整群成员失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setMemberBusyId(null);
+    }
+  };
 
   const handleCreateRoom = async (input: Parameters<typeof api.createRoom>[0]) => {
     const { room } = await api.createRoom(input);
@@ -632,10 +673,10 @@ export function App() {
           )}
         </div>
 
-        {/* 左下角：家中就位 CLI（专属品牌 Logo + 绿灯） */}
+        {/* 左下角：家中就位 CLI（选中任务群时可直接点选拉入 / 移出当前任务群！） */}
         <div className="border-t border-[#E6DBCD] bg-[#EFE7DB]/70 p-3">
           <div className="mb-2 flex items-center justify-between text-[10px] font-semibold tracking-wider text-[#8C7767] uppercase">
-            <span>在家的小伙伴</span>
+            <span>{activeRoom ? '在家的小伙伴 · 点选进退群' : '在家的小伙伴'}</span>
             <button
               onClick={() => setShowRegistry(true)}
               className="font-semibold text-[#C85A2B] hover:underline"
@@ -644,21 +685,65 @@ export function App() {
             </button>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {enabledAgents.map((a) => (
-              <span
-                key={a.id}
-                className="flex items-center gap-1.5 rounded-xl border border-[#E5D9C9] bg-white px-2 py-1 text-[11px] font-medium text-[#3A2B20] shadow-2xs"
-                title={a.command}
-              >
-                <AgentAvatar agent={a} size="xs" />
-                <span>{a.name}</span>
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    a.detected ? 'bg-[#35855E]' : 'bg-[#E59235]'
+            {enabledAgents.map((a) => {
+              const inRoom = activeRoom ? activeMemberIdSet.has(a.id) : false;
+              const isBusy = memberBusyId === a.id;
+              if (!activeRoom) {
+                return (
+                  <span
+                    key={a.id}
+                    className="flex items-center gap-1.5 rounded-xl border border-[#E5D9C9] bg-white px-2 py-1 text-[11px] font-medium text-[#3A2B20] shadow-2xs"
+                    title={a.command}
+                  >
+                    <AgentAvatar agent={a} size="xs" />
+                    <span>{a.name}</span>
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        a.healthStatus === 'error'
+                          ? 'bg-[#D94F4F]'
+                          : a.healthStatus === 'ok'
+                            ? 'bg-[#35855E]'
+                            : a.detected
+                              ? 'bg-[#E59235]'
+                              : 'bg-[#B8A696]'
+                      }`}
+                    />
+                  </span>
+                );
+              }
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  disabled={Boolean(memberBusyId)}
+                  onClick={() => void handleToggleRoomMember(a.id)}
+                  title={
+                    inRoom
+                      ? `已在「${activeRoom.title}」群内 · 点击将 ${a.name} 移出当前任务群`
+                      : `尚未加入「${activeRoom.title}」 · 点击将 ${a.name} 拉入当前任务群`
+                  }
+                  className={`flex items-center gap-1.5 rounded-xl border px-2 py-1 text-[11px] font-medium transition disabled:opacity-60 ${
+                    inRoom
+                      ? 'border-[#E07A48]/75 bg-[#FFF6EE] text-[#2E221B] shadow-2xs hover:border-[#C94B4B]/60 hover:bg-[#FFF0F0]'
+                      : 'border-dashed border-[#D6C7B6] bg-white/70 text-[#7A6555] hover:border-[#3F8E68] hover:bg-[#F2FBF6] hover:text-[#266B4C]'
                   }`}
-                />
-              </span>
-            ))}
+                >
+                  <AgentAvatar agent={a} size="xs" />
+                  <span>{a.name}</span>
+                  {isBusy ? (
+                    <Loader2 className="h-3 w-3 animate-spin text-[#C85A2B]" />
+                  ) : inRoom ? (
+                    <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#35855E]/15 text-[#2B7351]">
+                      <Check className="h-2.5 w-2.5" />
+                    </span>
+                  ) : (
+                    <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#EFE7DB] text-[#8C7767]">
+                      <Plus className="h-2.5 w-2.5" />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
       </aside>
@@ -1004,14 +1089,46 @@ export function App() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span>呼叫某位成员：</span>
                     {activeMembers.map((m) => (
-                      <button
+                      <div
                         key={m.id}
-                        onClick={() => insertMention(m.slug)}
-                        className="flex items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2 py-0.5 font-mono text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3] hover:text-[#C85A2B]"
+                        className="group inline-flex items-center overflow-hidden rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] transition hover:border-[#E07A48] hover:bg-[#FFF0E3]"
                       >
-                        <AgentAvatar agent={m} size="xs" />@{m.slug}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => insertMention(m.slug)}
+                          title={`点击在输入框插入 @${m.slug}`}
+                          className="flex items-center gap-1 px-2 py-0.5 font-mono text-[#4A3A2E] group-hover:text-[#C85A2B]"
+                        >
+                          <AgentAvatar agent={m} size="xs" />@{m.slug}
+                        </button>
+                        {activeMembers.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={Boolean(memberBusyId)}
+                            onClick={() => void handleToggleRoomMember(m.id)}
+                            title={`将 ${m.name} 移出当前任务群`}
+                            className="border-l border-[#EAE0D3] px-1.5 py-1 text-[#A28F80] transition hover:bg-[#FFE6E6] hover:text-[#C94B4B] disabled:opacity-40"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        )}
+                      </div>
                     ))}
+                    <button
+                      type="button"
+                      onClick={() => setShowMemberBar((v) => !v)}
+                      className={`flex items-center gap-1 rounded-xl border px-2 py-0.5 text-[11px] font-medium transition ${
+                        showMemberBar
+                          ? 'border-[#E07A48] bg-[#FFF0E3] text-[#C85A2B]'
+                          : 'border-dashed border-[#D6C5B2] bg-white text-[#6E5B4D] hover:border-[#E07A48] hover:bg-[#FFF6EE] hover:text-[#C85A2B]'
+                      }`}
+                      title="拉新小伙伴加入当前任务群，或让成员退群"
+                    >
+                      <UserPlus className="h-3 w-3" />
+                      {availableToJoinAgents.length > 0
+                        ? `拉人/退群 (+${availableToJoinAgents.length})`
+                        : '进退群管理'}
+                    </button>
                   </div>
 
                   {/* 附件与路径引用快捷按钮栏 */}
@@ -1047,9 +1164,73 @@ export function App() {
                   </div>
                 </div>
 
+                {/* 当前任务群成员进退管理条 */}
+                {showMemberBar && (
+                  <div className="mb-2 rounded-2xl border border-[#F0C8A8] bg-[#FFF8F2] px-3 py-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[#5A483B]">本群成员进退：</span>
+                        {enabledAgents.map((a) => {
+                          const inRoom = activeMemberIdSet.has(a.id);
+                          const isBusy = memberBusyId === a.id;
+                          return (
+                            <button
+                              key={a.id}
+                              type="button"
+                              disabled={Boolean(memberBusyId)}
+                              onClick={() => void handleToggleRoomMember(a.id)}
+                              className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
+                                inRoom
+                                  ? 'border-[#E07A48] bg-white text-[#2E221B] shadow-2xs hover:border-[#C94B4B] hover:bg-[#FFF2F2]'
+                                  : 'border-dashed border-[#CEBFAE] bg-white/70 text-[#7A6555] hover:border-[#3F8E68] hover:bg-[#EAF8F1] hover:text-[#266B4C]'
+                              }`}
+                              title={inRoom ? `点击将 ${a.name} 移出本群` : `点击将 ${a.name} 拉入本群`}
+                            >
+                              <AgentAvatar agent={a} size="xs" />
+                              <span>{a.name}</span>
+                              {isBusy ? (
+                                <Loader2 className="h-3 w-3 animate-spin text-[#C85A2B]" />
+                              ) : inRoom ? (
+                                <span className="text-[10px] font-semibold text-[#35855E]">在群 · 退出</span>
+                              ) : (
+                                <span className="text-[10px] font-semibold text-[#C85A2B]">+ 拉入</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {activeRoom.status !== 'negotiating' && activeRoom.status !== 'executing' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowMemberBar(false);
+                              void api.negotiateRoom(
+                                activeRoom.id,
+                                '群成员名单已调整，请按最新在群成员重新商量角色与分工流程。',
+                              );
+                            }}
+                            className="flex items-center gap-1 rounded-xl bg-[#E07A48] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-95"
+                          >
+                            <RefreshCw className="h-3 w-3" /> 按新成员重议分工
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowMemberBar(false)}
+                          className="rounded-lg p-1 text-[#8C7767] hover:bg-[#F2E7DA]"
+                          title="收起"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* 零拷贝本机路径引用输入框 */}
                 {showPathBar && (
-                  <div className="mb-2 flex items-center gap-2 rounded-2xl border border-[#BCE2CE] bg-[#F2FBF6] px-3 py-2">
+                  <div className="mb-2 flex flex-wrap items-center gap-2 rounded-2xl border border-[#BCE2CE] bg-[#F2FBF6] px-3 py-2">
                     <Link2 className="h-3.5 w-3.5 shrink-0 text-[#2F7A57]" />
                     <input
                       value={pathInput}
@@ -1061,13 +1242,13 @@ export function App() {
                         }
                       }}
                       placeholder="粘贴本机路径（文件/照片/表格/文件夹），如 ~/Desktop/报表.xlsx，回车即引用"
-                      className="flex-1 bg-transparent font-mono text-xs text-[#2E221B] placeholder-[#7C9A8C] focus:outline-none"
+                      className="min-w-0 flex-1 bg-transparent font-mono text-xs text-[#2E221B] placeholder-[#7C9A8C] focus:outline-none"
                     />
                     <button
                       type="button"
                       disabled={attachBusy || !pathInput.trim()}
                       onClick={() => void handleChatReferencePath()}
-                      className="rounded-xl bg-[#3F8E68] px-3 py-1 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-40"
+                      className="shrink-0 whitespace-nowrap rounded-xl bg-[#3F8E68] px-3 py-1 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-40"
                     >
                       添加引用
                     </button>
@@ -1183,8 +1364,17 @@ export function App() {
           ) : rightTab === 'workflow' && activeRoom ? (
             <div className="space-y-5">
               <div>
-                <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[#8C7767] uppercase">
-                  <Users className="h-3.5 w-3.5" /> 入座成员 ({activeMembers.length})
+                <div className="mb-2 flex items-center justify-between text-[11px] font-semibold tracking-wider text-[#8C7767] uppercase">
+                  <span className="flex items-center gap-1.5">
+                    <Users className="h-3.5 w-3.5" /> 入座成员 ({activeMembers.length}/{enabledAgents.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowMemberBar((v) => !v)}
+                    className="flex items-center gap-1 font-semibold text-[#C85A2B] hover:underline"
+                  >
+                    <UserPlus className="h-3 w-3" /> 拉人/退群
+                  </button>
                 </div>
                 <div className="space-y-2">
                   {activeMembers.map((m) => {
@@ -1192,7 +1382,7 @@ export function App() {
                     return (
                       <div
                         key={m.id}
-                        className="rounded-2xl border border-[#EAE0D3] bg-white p-3 text-xs shadow-2xs"
+                        className="group rounded-2xl border border-[#EAE0D3] bg-white p-3 text-xs shadow-2xs"
                       >
                         <div className="flex items-center gap-2">
                           <AgentAvatar agent={m} size="sm" />
@@ -1200,6 +1390,17 @@ export function App() {
                           <span className="ml-auto rounded-lg bg-[#FFF0E3] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
                             {role ? role.roleTitle : '待商定角色'}
                           </span>
+                          {activeMembers.length > 1 && (
+                            <button
+                              type="button"
+                              disabled={Boolean(memberBusyId)}
+                              onClick={() => void handleToggleRoomMember(m.id)}
+                              title={`将 ${m.name} 移出当前任务群`}
+                              className="rounded-lg p-1 text-[#A28F80] opacity-0 transition hover:bg-[#FFF0F0] hover:text-[#C94B4B] group-hover:opacity-100 disabled:opacity-40"
+                            >
+                              <UserMinus className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
                         <p className="mt-1.5 text-[11px] leading-relaxed text-[#6E5B4D]">
                           {role ? role.responsibilities : m.capabilities.summary}
@@ -1207,6 +1408,29 @@ export function App() {
                       </div>
                     );
                   })}
+
+                  {/* 未入座但在家待命的小伙伴，支持一键邀请入座 */}
+                  {availableToJoinAgents.length > 0 && (
+                    <div className="rounded-2xl border border-dashed border-[#DCCEBC] bg-white/60 p-2.5">
+                      <div className="mb-1.5 text-[10px] font-semibold text-[#8C7767]">
+                        客厅待命 · 点击拉入当前群：
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {availableToJoinAgents.map((a) => (
+                          <button
+                            key={a.id}
+                            type="button"
+                            disabled={Boolean(memberBusyId)}
+                            onClick={() => void handleToggleRoomMember(a.id)}
+                            className="flex items-center gap-1 rounded-xl border border-[#E5D9C9] bg-white px-2 py-1 text-[11px] font-medium text-[#4A3A2E] shadow-2xs transition hover:border-[#3F8E68] hover:bg-[#EAF8F1] hover:text-[#266B4C] disabled:opacity-50"
+                          >
+                            <AgentAvatar agent={a} size="xs" />
+                            <span>+ {a.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 

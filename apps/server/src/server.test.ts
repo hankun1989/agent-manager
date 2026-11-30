@@ -167,6 +167,30 @@ test('Agent Manager 完整生命周期：自定义 CLI 增删改隐藏 + 4 阶�
     const routineRoomId = triggerRes.json().room.id as string;
     await waitForRoomStatus(async () => db.getRoom(routineRoomId)!.status, 'completed');
 
+    // 验证任务群成员动态进退（拉新成员进群 + 移出成员 + 最少 1 人保护）
+    const emptyMemRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/rooms/${routineRoomId}/members`,
+      payload: { memberIds: [] },
+    });
+    assert.equal(emptyMemRes.statusCode, 400);
+
+    const shrinkMemRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/rooms/${routineRoomId}/members`,
+      payload: { memberIds: [a1.id] },
+    });
+    assert.equal(shrinkMemRes.statusCode, 200);
+    assert.deepEqual(shrinkMemRes.json().room.memberIds, [a1.id]);
+
+    const expandMemRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/rooms/${routineRoomId}/members`,
+      payload: { memberIds: [a1.id, a2.id] },
+    });
+    assert.equal(expandMemRes.statusCode, 200);
+    assert.deepEqual(expandMemRes.json().room.memberIds, [a1.id, a2.id]);
+
     // 验证删除任务群接口（无 body 的 DELETE 请求）
     const delRoomRes = await app.inject({ method: 'DELETE', url: `/api/rooms/${roomId}` });
     assert.equal(delRoomRes.statusCode, 200);

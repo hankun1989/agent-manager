@@ -395,6 +395,115 @@ export class RoomOrchestrator {
   }
 
   /**
+   * 动态调整当前任务群成员（拉新 CLI 进群 / 将成员移出本群）
+   */
+  updateMembers(roomId: string, memberIds: string[], renegotiate = false): Room {
+    let room = this.db.getRoom(roomId);
+    if (!room) throw new Error('任务群不存在');
+
+    const uniqueIds = Array.from(new Set(memberIds.map((id) => id.trim()).filter(Boolean)));
+    const validMembers: AgentConfig[] = [];
+    for (const id of uniqueIds) {
+      const agent = this.db.getAgent(id);
+      if (agent) validMembers.push(agent);
+    }
+    if (validMembers.length === 0) {
+      throw new Error('当前任务群至少需要保留 1 位 CLI 成员');
+    }
+
+    const prevSet = new Set(room.memberIds);
+    const nextIds = validMembers.map((m) => m.id);
+    const nextSet = new Set(nextIds);
+
+    const added = validMembers.filter((m) => !prevSet.has(m.id));
+    const removedIds = room.memberIds.filter((id) => !nextSet.has(id));
+    const removedNames = removedIds.map((id) => this.db.getAgent(id)?.name ?? id);
+
+    if (added.length === 0 && removedIds.length === 0) {
+      if (renegotiate && !this.runningRooms.has(roomId)) {
+        this.startNegotiation(roomId);
+        return this.db.getRoom(roomId)!;
+      }
+      return room;
+    }
+
+    // 若正在运行中且移出了成员或要求立即重新协商，先安全暂停当前进程
+    if (this.runningRooms.has(roomId) && (removedIds.length > 0 || renegotiate)) {
+      room = this.pauseRoom(roomId);
+    }
+
+    const nextFacilitatorId =
+      room.facilitatorId && nextSet.has(room.facilitatorId) ? room.facilitatorId : nextIds[0];
+
+    let updatedPlan = room.plan;
+    if (updatedPlan) {
+      const keptRoles = updatedPlan.roles.filter((r) => nextSet.has(r.agentId));
+      const existingRoleIds = new Set(keptRoles.map((r) => r.agentId));
+      const appendedRoles = validMembers
+        .filter((m) => !existingRoleIds.has(m.id))
+        .map((m) => ({
+          agentId: m.id,
+          agentName: m.name,
+          roleTitle: '协作成员（新入群）',
+          responsibilities: m.capabilities.summary,
+          writeAccess: 'read_only' as const,
+        }));
+
+      const patchedSteps = updatedPlan.steps.map((s) => {
+        if (s.status === 'done' || s.status === 'skipped') return s;
+        return {
+          ...s,
+          assigneeAgentId: nextSet.has(s.assigneeAgentId) ? s.assigneeAgentId : nextIds[0],
+          reviewerAgentId:
+            s.reviewerAgentId && nextSet.has(s.reviewerAgentId) ? s.reviewerAgentId : undefined,
+        };
+      });
+
+      updatedPlan = {
+        ...updatedPlan,
+        roles: [...keptRoles, ...appendedRoles],
+        steps: patchedSteps,
+      };
+    }
+
+    room = this.updateRoomStatus(room, {
+      memberIds: nextIds,
+      facilitatorId: nextFacilitatorId,
+      plan: updatedPlan,
+    });
+
+    if (added.length > 0 && removedNames.length === 0) {
+      this.postSystemMessage(
+        room,
+        `欢迎 **${added.map((m) => m.name).join('、')}** 加入当前任务群！现在可以直接用 ${added
+          .map((m) => `\`@${m.slug}\``)
+          .join(' / ')} 定向提问，或点击右上角「重新商量分工」让新伙伴参与整体方案。`,
+      );
+    } else if (removedNames.length > 0 && added.length === 0) {
+      this.postSystemMessage(
+        room,
+        `**${removedNames.join('、')}** 已退出当前任务群（本群现有 ${validMembers.length} 位成员：${validMembers
+          .map((m) => m.name)
+          .join('、')}）。`,
+      );
+    } else {
+      this.postSystemMessage(
+        room,
+        `本群成员已更新：新加入 **${added.map((m) => m.name).join('、')}**，已退出 **${removedNames.join(
+          '、',
+        )}**（现有 ${validMembers.length} 位成员）。`,
+      );
+    }
+
+    if (renegotiate && !this.runningRooms.has(roomId)) {
+      this.startNegotiation(roomId, '群成员名单已调整，请按最新在群成员重新商量角色与分工流程。');
+      return this.db.getRoom(roomId)!;
+    }
+
+    return room;
+  }
+
+  /**
    * 人类微调草案（尚未拍板前或暂停时）
    */
   updatePlan(roomId: string, plan: CollaborationPlan): Room {

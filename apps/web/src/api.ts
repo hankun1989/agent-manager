@@ -108,6 +108,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ feedback }),
     }),
+  updateRoomMembers: (id: string, memberIds: string[], renegotiate = false) =>
+    request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/members`, {
+      method: 'PATCH',
+      body: JSON.stringify({ memberIds, renegotiate }),
+    }),
   updateRoomPlan: (id: string, plan: CollaborationPlan) =>
     request<{ room: Room }>(`/api/rooms/${id}/plan`, {
       method: 'PATCH',

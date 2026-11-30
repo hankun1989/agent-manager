@@ -522,6 +522,25 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     },
   );
 
+  app.patch<{ Params: { id: string }; Body: { memberIds: string[]; renegotiate?: boolean } }>(
+    '/api/rooms/:id/members',
+    async (req, reply) => {
+      if (!Array.isArray(req.body?.memberIds)) {
+        return reply.code(400).send({ error: '请提供有效的成员列表 memberIds' });
+      }
+      try {
+        const room = orchestrator.updateMembers(
+          req.params.id,
+          req.body.memberIds,
+          Boolean(req.body?.renegotiate),
+        );
+        return { ok: true, room };
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
   app.patch<{ Params: { id: string }; Body: { plan: CollaborationPlan } }>(
     '/api/rooms/:id/plan',
     async (req, reply) => {

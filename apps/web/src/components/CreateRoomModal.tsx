@@ -24,10 +24,15 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
   const [pathDraft, setPathDraft] = useState('');
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
-    visibleAgents.slice(0, Math.min(3, visibleAgents.length)).map((a) => a.id),
-  );
-  const [facilitatorId, setFacilitatorId] = useState<string>(visibleAgents[0]?.id ?? '');
+  const [selectedIds, setSelectedIds] = useState<string[]>(() => {
+    const healthy = visibleAgents.filter((a) => a.healthStatus !== 'error');
+    const pool = healthy.length > 0 ? healthy : visibleAgents;
+    return pool.slice(0, Math.min(3, pool.length)).map((a) => a.id);
+  });
+  const [facilitatorId, setFacilitatorId] = useState<string>(() => {
+    const healthy = visibleAgents.filter((a) => a.healthStatus !== 'error');
+    return healthy[0]?.id ?? visibleAgents[0]?.id ?? '';
+  });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -369,11 +374,23 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
                     >
                       <AgentAvatar agent={a} size="md" />
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-1">
                           <span className="text-sm font-semibold text-[#2E221B]">{a.name}</span>
-                          <span className="rounded-md bg-[#F4ECE0] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#7A6555]">
-                            {a.protocol}
-                          </span>
+                          <div className="flex items-center gap-1">
+                            {a.healthStatus === 'ok' && (
+                              <span className="rounded-md bg-[#E8F6EE] px-1.5 py-0.5 text-[10px] font-semibold text-[#2B7351]">
+                                可用
+                              </span>
+                            )}
+                            {a.healthStatus === 'error' && (
+                              <span className="rounded-md bg-[#FFF0F0] px-1.5 py-0.5 text-[10px] font-semibold text-[#C94B4B]">
+                                需登录
+                              </span>
+                            )}
+                            <span className="rounded-md bg-[#F4ECE0] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#7A6555]">
+                              {a.protocol}
+                            </span>
+                          </div>
                         </div>
                         <p className="mt-0.5 line-clamp-2 text-[11px] text-[#6E5B4D]">
                           {a.capabilities.summary}

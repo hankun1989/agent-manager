@@ -54,6 +54,51 @@ export function buildCliArgs(
   return combined.map(replaceOne);
 }
 
+const GROK_PTY_BRIDGE_PY = `
+import fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
+cmd = sys.argv[1:]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+env = os.environ.copy()
+env["TERM"] = "xterm-256color"
+env.pop("NO_COLOR", None)
+p = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True, env=env)
+os.close(slave)
+buf = b""
+while True:
+    r, _, _ = select.select([master], [], [], 0.25)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            buf += chunk
+            if b"\\x1b[6n" in chunk:
+                os.write(master, b"\\x1b[1;1R")
+            if b"Use grok.com to log in" in buf:
+                p.terminate()
+                sys.stderr.write("尚未登录 Grok：请在终端运行 grok，选择 \\"1) Use grok.com to log in\\" 完成授权登录\\n")
+                sys.exit(2)
+        except OSError:
+            break
+    if p.poll() is not None:
+        break
+clean = re.sub(rb"\\x1b\\[[0-9;?]*[a-zA-Z]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)", b"", buf)
+sys.stdout.write(clean.decode("utf-8", "ignore"))
+sys.exit(p.returncode or 0)
+`;
+
+function formatCliFailureMessage(agentName: string, exitCode: number, rawStderr: string): string {
+  const clean = stripAnsi(rawStderr).trim();
+  if (/missing meta credentials|muse login/i.test(clean)) {
+    return '尚未登录 Muse：请在终端执行 `muse login` 完成登录（或配置 ~/.config/muse/auth.json）';
+  }
+  if (/Use grok\.com to log in|尚未登录 Grok/i.test(clean)) {
+    return '尚未登录 Grok：请在终端运行 `grok`，选择 "1) Use grok.com to log in" 完成网页授权登录';
+  }
+  return `${agentName} 退出码 ${exitCode}${clean ? `：${clean.slice(0, 400)}` : ''}`;
+}
+
 /**
  * Headless CLI 统一驱动：支持 arg / stdin / file 传参，支持 JSONL 与纯文本实时流式解析
  */
@@ -88,10 +133,13 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
 
   try {
     return await new Promise<DriverRunResult>((resolve, reject) => {
-      const child = spawn(agent.command, args, {
+      const isGrokTui = path.basename(agent.command).toLowerCase() === 'grok';
+      const spawnCmd = isGrokTui ? 'python3' : agent.command;
+      const spawnArgs = isGrokTui ? ['-c', GROK_PTY_BRIDGE_PY, agent.command, ...args] : args;
+      const child = spawn(spawnCmd, spawnArgs, {
         cwd: cwd && cwd !== '/' ? cwd : os.homedir(),
         env: buildAugmentedEnv(agent.env),
-        stdio: [agent.promptMode === 'stdin' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        stdio: [agent.promptMode === 'stdin' && !isGrokTui ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       });
 
       let content = '';
@@ -228,12 +276,7 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
         }
         const exitCode = code ?? 0;
         if (exitCode !== 0 && !content.trim() && !lastSnapshot.trim() && !rawStdoutFallback.trim()) {
-          finish(
-            new Error(
-              `${agent.name} 退出码 ${exitCode}${stderrBuf.trim() ? `：${stripAnsi(stderrBuf).trim().slice(0, 400)}` : ''}`,
-            ),
-            exitCode,
-          );
+          finish(new Error(formatCliFailureMessage(agent.name, exitCode, stderrBuf)), exitCode);
           return;
         }
         finish(undefined, exitCode);

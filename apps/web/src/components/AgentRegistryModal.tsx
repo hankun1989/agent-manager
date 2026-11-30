@@ -52,6 +52,7 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
   const [argsText, setArgsText] = useState('{{prompt}}');
   const [strengthsText, setStrengthsText] = useState('');
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [testingAll, setTestingAll] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -130,6 +131,36 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : String(err) });
     } finally {
       setTestingId(null);
+    }
+  };
+
+  const handleTestAll = async () => {
+    if (agents.length === 0 || testingAll) return;
+    setTestingAll(true);
+    setNotice(null);
+    try {
+      const results = await Promise.all(
+        agents.map(async (a) => {
+          try {
+            const res = await api.testAgent(a.id);
+            return { name: a.name, ok: res.ok };
+          } catch {
+            return { name: a.name, ok: false };
+          }
+        }),
+      );
+      await onRefresh();
+      const okNames = results.filter((r) => r.ok).map((r) => r.name);
+      const failNames = results.filter((r) => !r.ok).map((r) => r.name);
+      setNotice({
+        type: failNames.length === 0 ? 'ok' : okNames.length > 0 ? 'ok' : 'err',
+        text:
+          failNames.length === 0
+            ? `全员实测通过！共 ${okNames.length} 位全部可用（${okNames.join('、')}）`
+            : `实测完成：可用 ${okNames.length} 位（${okNames.join('、') || '无'}）；需登录或排查 ${failNames.length} 位（${failNames.join('、')}，详情见卡片下方提示）`,
+      });
+    } finally {
+      setTestingAll(false);
     }
   };
 
@@ -306,6 +337,22 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
             <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
             扫描本机新 CLI
           </button>
+
+          {agents.length > 0 && (
+            <button
+              type="button"
+              disabled={testingAll || Boolean(testingId)}
+              onClick={() => void handleTestAll()}
+              className="ml-auto flex items-center gap-1.5 rounded-xl border border-[#E07A48]/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#C85A2B] shadow-2xs transition hover:bg-[#FFF0E3] disabled:opacity-50"
+            >
+              {testingAll ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              {testingAll ? '正在逐一实测…' : '一键全员实测'}
+            </button>
+          )}
         </div>
 
         {/* 反馈条 */}
@@ -362,10 +409,22 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                         )}
                         <span
                           className={`text-[11px] font-medium ${
-                            a.detected ? 'text-[#35855E]' : 'text-[#C97B1D]'
+                            a.healthStatus === 'ok'
+                              ? 'text-[#2F7A57]'
+                              : a.healthStatus === 'error'
+                                ? 'text-[#C94B4B]'
+                                : a.detected
+                                  ? 'text-[#B86A14]'
+                                  : 'text-[#8C7767]'
                           }`}
                         >
-                          {a.detected ? '● 本机已就绪' : '○ 未检测到命令'}
+                          {a.healthStatus === 'ok'
+                            ? '● 实测可用'
+                            : a.healthStatus === 'error'
+                              ? '● 需登录 / 不可用'
+                              : a.detected
+                                ? '● 已安装 · 待测连通'
+                                : '○ 未安装命令'}
                         </span>
                       </div>
                       <p className="mt-1 text-xs text-[#6E5B4D]">{a.capabilities.summary}</p>
