@@ -18,14 +18,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Coffee,
   Copy,
   FileText,
   FolderOpen,
   FolderPlus,
   GitBranch,
   GitMerge,
-  Home,
   Layers,
   Link2,
   Loader2,
@@ -509,9 +507,11 @@ export function App() {
           }`}
         >
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-gradient-to-br from-[#E68854] to-[#D26232] text-white shadow-md shadow-[#D96B38]/25">
-              <Home className="h-4 w-4" />
-            </div>
+            <img
+              src="/am-logo.png"
+              alt="Agent Manager Logo"
+              className="h-10 w-10 rounded-2xl border border-[#E5D7C6] bg-white object-cover shadow-md shadow-[#D96B38]/15"
+            />
             <div>
               <div className="text-sm font-bold tracking-tight text-[#2E221B]">Agent Manager</div>
               <div className="text-[11px] text-[#7D6858]">温暖的本地 CLI 协作客厅</div>
@@ -710,9 +710,11 @@ export function App() {
         />
         {!activeRoom ? (
           <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-gradient-to-br from-[#FFF0E3] to-[#FFE2C8] ring-1 ring-[#F4C9A8] shadow-sm">
-              <Coffee className="h-8 w-8 text-[#D46535]" />
-            </div>
+            <img
+              src="/am-logo.png"
+              alt="Agent Manager Logo"
+              className="h-24 w-24 rounded-3xl border border-[#E6D8C7] bg-white object-cover shadow-[0_12px_32px_rgba(160,105,60,0.16)]"
+            />
             <h1 className="mt-5 text-2xl font-bold tracking-tight text-[#2E221B]">
               欢迎回到 Agent Manager 温暖客厅
             </h1>

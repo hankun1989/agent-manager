@@ -49,6 +49,8 @@ async function ensureLocalServer() {
   }
 }
 
+const ICON_PATH = path.resolve(__dirname, '../assets/icon.png');
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -56,6 +58,7 @@ function createWindow() {
     minWidth: 1024,
     minHeight: 680,
     backgroundColor: '#FAF6F0',
+    icon: ICON_PATH,
     title: 'Agent Manager (AM)',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 14, y: 14 },
@@ -87,6 +90,9 @@ ipcMain.handle('am:pick-directory', async () => {
 });
 
 app.whenReady().then(async () => {
+  if (process.platform === 'darwin' && app.dock) {
+    app.dock.setIcon(ICON_PATH);
+  }
   await ensureLocalServer();
   createWindow();
 
