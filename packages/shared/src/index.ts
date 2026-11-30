@@ -139,6 +139,27 @@ export interface Room {
   updatedAt: string;
 }
 
+/** 群聊与建群支持的附件类型（文件 / 照片 / 表格 / 文件夹） */
+export type AttachmentKind = 'image' | 'spreadsheet' | 'folder' | 'file';
+
+/** 已落盘的本地附件元数据 */
+export interface AttachmentItem {
+  id: string;
+  name: string;
+  kind: AttachmentKind;
+  mimeType: string;
+  size: number;
+  /** 落盘在本地的绝对路径（文件夹为目录路径，单文件为文件路径，所有本机 CLI 可直接读取） */
+  storedPath: string;
+  /** 若为图片，可供前端直接渲染缩略图的本地 API URL */
+  previewUrl?: string;
+  /** 若为文件夹，记录包含的文件数量与前若干个相对路径 */
+  fileCount?: number;
+  sampleFiles?: string[];
+  /** 若为 CSV/TSV/文本/代码，提取的轻量预览片段（方便只读协商时秒懂内容） */
+  textSnippet?: string;
+}
+
 export interface CreateRoomInput {
   title: string;
   objective: string;
@@ -148,6 +169,8 @@ export interface CreateRoomInput {
   memberIds: string[];
   facilitatorId?: string;
   autoStartNegotiation?: boolean;
+  /** 建群时附带的初始文件/照片/表格/文件夹 */
+  attachments?: AttachmentItem[];
 }
 
 export type MessageKind =

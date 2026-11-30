@@ -2,6 +2,7 @@ import { runAgent } from '@am/drivers';
 import type {
   AgentConfig,
   ArtifactItem,
+  AttachmentItem,
   ChatMessage,
   CollaborationPlan,
   MemoryEntry,
@@ -44,6 +45,20 @@ export class RoomOrchestrator {
       if (a) members.push(a);
     }
     return members;
+  }
+
+  /** 汇总本群用户历史附带过的文件/照片/表格/文件夹（按存储路径去重，取最近 12 项） */
+  private collectRoomAttachments(roomId: string): AttachmentItem[] {
+    const msgs = this.db.listMessages(roomId);
+    const seen = new Map<string, AttachmentItem>();
+    for (const m of msgs) {
+      const list = m.metadata?.attachments as AttachmentItem[] | undefined;
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (item?.storedPath) seen.set(item.storedPath, item);
+      }
+    }
+    return Array.from(seen.values()).slice(-12);
   }
 
   private updateRoomStatus(room: Room, patch: Partial<Room>): Room {
@@ -93,8 +108,9 @@ export class RoomOrchestrator {
     signal: AbortSignal;
     silentDraft?: boolean;
     timeoutMs?: number;
+    attachments?: AttachmentItem[];
   }): Promise<{ message?: ChatMessage; content: string; thinking: string }> {
-    const { room, agent, prompt, accessMode, kind, roleBadge, signal, silentDraft, timeoutMs } = params;
+    const { room, agent, prompt, accessMode, kind, roleBadge, signal, silentDraft, timeoutMs, attachments } = params;
 
     let msg: ChatMessage | undefined;
     if (!silentDraft) {
@@ -122,6 +138,7 @@ export class RoomOrchestrator {
         prompt,
         cwd: room.worktreePath || room.workspaceDir || process.cwd(),
         accessMode,
+        attachments,
         timeoutMs,
         signal,
         onDelta: (delta) => {
@@ -215,6 +232,7 @@ export class RoomOrchestrator {
   ) {
     let room = this.updateRoomStatus(initialRoom, { status: 'negotiating' });
     const workspaceMemories = this.db.listMemories(room.workspaceDir || '__global__');
+    const roomAttachments = this.collectRoomAttachments(room.id);
 
     try {
       this.postSystemMessage(
@@ -223,7 +241,7 @@ export class RoomOrchestrator {
           ? `收到你的调整意见，已召集 ${members.map((m) => m.name).join('、')} 按只读模式重新商量角色分工…`
           : `任务已发布！正在召集 **${members.map((m) => m.name).join('、')}**（共 ${members.length} 位成员${
               workspaceMemories.length > 0 ? `，已注入 ${Math.min(8, workspaceMemories.length)} 条工作区长期记忆` : ''
-            }）查看各自能力画像并商量分工方案（只读安全模式）…`,
+            }${roomAttachments.length > 0 ? `，附带 ${roomAttachments.length} 个参考文件/路径` : ''}）查看各自能力画像并商量分工方案（只读安全模式）…`,
       );
 
       // 第 1 轮：并行唤起全体成员同时自荐分工（大幅缩短群内等待时间，首字并行吐出！）
@@ -240,6 +258,7 @@ export class RoomOrchestrator {
               priorProposals: [],
               userFeedback,
               memories: workspaceMemories,
+              attachments: roomAttachments,
             });
             const res = await this.invokeAgentToChat({
               room,
@@ -250,6 +269,7 @@ export class RoomOrchestrator {
               roleBadge: '协商自荐中',
               signal,
               timeoutMs: 90_000,
+              attachments: roomAttachments,
             });
             if (res.content.trim()) {
               proposals.push({
@@ -511,6 +531,7 @@ export class RoomOrchestrator {
           .filter((m) => m.senderType === 'user')
           .slice(-5);
         const workspaceMemories = this.db.listMemories(room.workspaceDir || '__global__');
+        const roomAttachments = this.collectRoomAttachments(room.id);
 
         const execPrompt = buildStepExecutionPrompt({
           room,
@@ -521,6 +542,7 @@ export class RoomOrchestrator {
           priorArtifacts,
           recentUserNotes,
           memories: workspaceMemories,
+          attachments: roomAttachments,
         });
 
         const accessMode =
@@ -536,6 +558,7 @@ export class RoomOrchestrator {
           kind: 'step_output',
           roleBadge: role?.roleTitle ?? '执行成员',
           signal,
+          attachments: roomAttachments,
         });
 
         const artifact: ArtifactItem = {
@@ -686,11 +709,20 @@ export class RoomOrchestrator {
   }
 
   /**
-   * 处理用户在群里发出的消息：支持 @slug 定向持麦对话，或在待拍板阶段按意见重议
+   * 处理用户在群里发出的消息：支持携带附件/路径引用、@slug 定向持麦对话，或在待拍板阶段按意见重议
    */
-  async handleUserMessage(roomId: string, content: string, triggerRenegotiate = false): Promise<ChatMessage> {
+  async handleUserMessage(
+    roomId: string,
+    content: string,
+    triggerRenegotiate = false,
+    attachments: AttachmentItem[] = [],
+  ): Promise<ChatMessage> {
     const room = this.db.getRoom(roomId);
     if (!room) throw new Error('任务群不存在');
+
+    const cleanContent =
+      content.trim() ||
+      (attachments.length > 0 ? `分享了 ${attachments.length} 个参考文件 / 路径` : '');
 
     const userMsg: ChatMessage = {
       id: `msg_${nanoid(10)}`,
@@ -700,22 +732,21 @@ export class RoomOrchestrator {
       senderName: '你',
       phase: room.status,
       kind: 'text',
-      content: content.trim(),
+      content: cleanContent,
+      metadata: attachments.length > 0 ? { attachments } : undefined,
       createdAt: new Date().toISOString(),
     };
     this.db.saveMessage(userMsg);
     this.hub.broadcast({ type: 'message:created', message: userMsg });
 
-    // 如果用户明确要求重议分工，或在 pending_approval 状态下没 @特定成员且选择重议
     if (triggerRenegotiate && !this.runningRooms.has(roomId)) {
-      this.startNegotiation(roomId, content.trim());
+      this.startNegotiation(roomId, cleanContent);
       return userMsg;
     }
 
-    // 检查是否 @提及 了群内某位成员（例如 @codex / @antigravity）
     const members = this.getRoomMembers(room);
     const mentioned = members.filter((m) =>
-      new RegExp(`@${m.slug}(?:\\b|\\s|$|，|。|,)`, 'i').test(content),
+      new RegExp(`@${m.slug}(?:\\b|\\s|$|，|。|,)`, 'i').test(cleanContent),
     );
 
     if (mentioned.length > 0 && !this.runningRooms.has(roomId)) {
@@ -726,6 +757,7 @@ export class RoomOrchestrator {
       void (async () => {
         try {
           const recent = this.db.listMessages(room.id);
+          const mergedAttachments = attachments.length > 0 ? attachments : this.collectRoomAttachments(room.id);
           for (const target of mentioned) {
             if (controller.signal.aborted) break;
             const role = room.plan?.roles.find((r) => r.agentId === target.id);
@@ -734,7 +766,8 @@ export class RoomOrchestrator {
               agent: target,
               role,
               recentMessages: recent,
-              userMessage: content,
+              userMessage: cleanContent,
+              attachments: mergedAttachments,
             });
             const accessMode =
               room.status === 'executing' && role?.writeAccess === 'workspace_write' && room.workspaceDir
@@ -748,6 +781,7 @@ export class RoomOrchestrator {
               kind: 'text',
               roleBadge: role?.roleTitle,
               signal: controller.signal,
+              attachments: mergedAttachments,
             });
           }
         } catch (err) {

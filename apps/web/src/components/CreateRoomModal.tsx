@@ -1,7 +1,10 @@
-import type { AgentConfig, CreateRoomInput } from '@am/shared';
-import { FolderOpen, GitBranch, Rocket, Users, X } from 'lucide-react';
-import { useState } from 'react';
+import type { AgentConfig, AttachmentItem, CreateRoomInput } from '@am/shared';
+import { FolderOpen, FolderPlus, GitBranch, Link2, Paperclip, Rocket, Upload, Users, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { api } from '../api';
+import { processDataTransfer, processFileList } from '../attachments';
 import { AgentAvatar } from './AgentAvatar';
+import { AttachmentList } from './AttachmentList';
 
 interface Props {
   agents: AgentConfig[];
@@ -16,6 +19,11 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
   const [objective, setObjective] = useState('');
   const [workspaceDir, setWorkspaceDir] = useState(defaultWorkspaceDir === '/' ? '' : defaultWorkspaceDir);
   const [useWorktree, setUseWorktree] = useState(false);
+  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [showPathInput, setShowPathInput] = useState(false);
+  const [pathDraft, setPathDraft] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     visibleAgents.slice(0, Math.min(3, visibleAgents.length)).map((a) => a.id),
   );
@@ -23,9 +31,67 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
+
   const handlePickDir = async () => {
     const picked = await window.amDesktop?.pickDirectory();
     if (picked) setWorkspaceDir(picked);
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setDragging(false);
+    setUploading(true);
+    setError('');
+    try {
+      const added = await processDataTransfer('new_room', e.dataTransfer);
+      if (added.length > 0) setAttachments((prev) => [...prev, ...added]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSelectFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploading(true);
+    setError('');
+    try {
+      const list = Array.from(files).map((file) => ({
+        file,
+        relativePath: file.webkitRelativePath || undefined,
+      }));
+      const added = await processFileList('new_room', list);
+      setAttachments((prev) => [...prev, ...added]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleAddPathRef = async () => {
+    const paths = pathDraft
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (paths.length === 0) return;
+    setUploading(true);
+    setError('');
+    try {
+      const res = await api.referencePaths(paths);
+      setAttachments((prev) => [...prev, ...res.attachments]);
+      setPathDraft('');
+      setShowPathInput(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploading(false);
+    }
   };
 
   const toggleMember = (id: string) => {
@@ -58,6 +124,7 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
         memberIds: selectedIds,
         facilitatorId: facilitatorId || selectedIds[0],
         autoStartNegotiation: true,
+        attachments: attachments.length > 0 ? attachments : undefined,
       });
       onClose();
     } catch (err) {
@@ -69,7 +136,51 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2F241D]/35 backdrop-blur-xs p-4">
-      <div className="w-full max-w-2xl overflow-hidden rounded-3xl border border-[#E6DBCD] bg-[#FCF9F4] shadow-[0_24px_60px_rgba(80,55,30,0.18)]">
+      <div
+        onDragEnter={(e) => {
+          e.preventDefault();
+          dragDepthRef.current += 1;
+          setDragging(true);
+        }}
+        onDragOver={(e) => e.preventDefault()}
+        onDragLeave={() => {
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setDragging(false);
+        }}
+        onDrop={(e) => void handleDrop(e)}
+        className="relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-[#E6DBCD] bg-[#FCF9F4] shadow-[0_24px_60px_rgba(80,55,30,0.18)]"
+      >
+        {dragging && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center border-2 border-dashed border-[#E07A48] bg-[#FFF4EB]/92 backdrop-blur-xs">
+            <Upload className="h-9 w-9 text-[#D46535]" />
+            <div className="mt-2 text-sm font-semibold text-[#BF5322]">
+              松手即可添加参考文件 / 照片 / 表格 / 文件夹
+            </div>
+          </div>
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            void handleSelectFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          webkitdirectory=""
+          className="hidden"
+          onChange={(e) => {
+            void handleSelectFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
+
         <div className="flex items-center justify-between border-b border-[#EAE0D3] bg-[#F5EFE5] px-6 py-4">
           <div className="flex items-center gap-2 text-base font-semibold text-[#2E221B]">
             <Users className="h-4 w-4 text-[#D96B38]" />
@@ -83,7 +194,7 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
           </button>
         </div>
 
-        <div className="space-y-4 px-6 py-5">
+        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
           {error && (
             <div className="rounded-2xl border border-[#F3C2C2] bg-[#FFF2F2] px-3.5 py-2 text-xs text-[#B83B3B]">
               {error}
@@ -110,6 +221,70 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
               className="w-full resize-none rounded-2xl border border-[#E2D6C7] bg-white px-3.5 py-2.5 text-sm text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:outline-none"
             />
           </label>
+
+          {/* 初始附件与本机路径引用区（支持拖放文件/照片/表格/文件夹） */}
+          <div className="space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-[#4A3A2E]">
+                参考资料（可直接拖入文件 / 照片 / 表格 / 文件夹，或引用路径）
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-2.5 py-1 text-[11px] text-[#4A3A2E] hover:bg-[#F5EFE6]"
+                >
+                  <Paperclip className="h-3 w-3 text-[#D96B38]" /> 文件/照片/表格
+                </button>
+                <button
+                  type="button"
+                  onClick={() => folderInputRef.current?.click()}
+                  className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-2.5 py-1 text-[11px] text-[#4A3A2E] hover:bg-[#F5EFE6]"
+                >
+                  <FolderPlus className="h-3 w-3 text-[#C97612]" /> 文件夹
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPathInput((v) => !v)}
+                  className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-2.5 py-1 text-[11px] text-[#4A3A2E] hover:bg-[#F5EFE6]"
+                >
+                  <Link2 className="h-3 w-3 text-[#35855E]" /> 引用路径
+                </button>
+              </div>
+            </div>
+
+            {showPathInput && (
+              <div className="flex gap-2">
+                <input
+                  value={pathDraft}
+                  onChange={(e) => setPathDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleAddPathRef();
+                    }
+                  }}
+                  placeholder="粘贴本机路径，如 ~/Desktop/数据表.xlsx 或 /Users/you/docs，回车添加"
+                  className="flex-1 rounded-xl border border-[#DFD2C1] bg-white px-3 py-1.5 font-mono text-xs text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={uploading || !pathDraft.trim()}
+                  onClick={() => void handleAddPathRef()}
+                  className="rounded-xl bg-[#3F8E68] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-40"
+                >
+                  引用
+                </button>
+              </div>
+            )}
+
+            {uploading && <div className="text-[11px] text-[#C85A2B]">正在解析并添加附件…</div>}
+            <AttachmentList
+              items={attachments}
+              compact
+              onRemove={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+            />
+          </div>
 
           <div className="space-y-2 text-xs">
             <span className="flex items-center gap-1.5 font-semibold text-[#4A3A2E]">

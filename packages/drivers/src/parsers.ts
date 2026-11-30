@@ -26,7 +26,12 @@ export function extractUsageObject(raw: unknown): DriverUsageInfo | undefined {
     obj.output_tokens ?? obj.outputTokens ?? obj.completion_tokens ?? obj.completionTokens ?? NaN,
   );
   const cached = Number(
-    obj.cached_input_tokens ?? obj.cachedInputTokens ?? obj.cache_read_input_tokens ?? 0,
+    obj.cached_input_tokens ??
+      obj.cachedInputTokens ??
+      obj.cachedReadTokens ??
+      obj.cached_read_tokens ??
+      obj.cache_read_input_tokens ??
+      0,
   );
   if (Number.isFinite(input) || Number.isFinite(output)) {
     return {

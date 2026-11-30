@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import { buildAugmentedEnv } from './cli-driver.js';
 import { extractUsageObject, stripAnsi } from './parsers.js';
@@ -298,9 +299,29 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
           throw new Error('ACP session/new 未返回有效的 sessionId');
         }
 
+        // 构造 ACP 多模态 prompt（正文 + 图片 base64 内容块，支持 Antigravity 直接看图）
+        const promptBlocks: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }];
+        const imageAttachments = (options.attachments ?? []).filter(
+          (a) => a.kind === 'image' && a.storedPath,
+        );
+        for (const img of imageAttachments.slice(0, 6)) {
+          try {
+            const buf = await fs.readFile(img.storedPath);
+            if (buf.byteLength <= 10 * 1024 * 1024) {
+              promptBlocks.push({
+                type: 'image',
+                mimeType: img.mimeType || 'image/png',
+                data: buf.toString('base64'),
+              });
+            }
+          } catch {
+            // 读取单张图片失败时仍保留正文中的绝对路径供工具读取
+          }
+        }
+
         const promptRes = await sendRequest('session/prompt', {
           sessionId,
-          prompt: [{ type: 'text', text: prompt }],
+          prompt: promptBlocks,
         });
 
         const promptUsage = extractUsageObject(promptRes.usage);

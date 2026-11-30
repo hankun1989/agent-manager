@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildCliArgs, parseCodexJsonlLine, parseMuseJsonlLine, stripAnsi } from './index.js';
+import { buildCliArgs, extractUsageObject, parseCodexJsonlLine, parseMuseJsonlLine, stripAnsi } from './index.js';
 
 test('stripAnsi removes terminal color codes cleanly', () => {
   assert.equal(stripAnsi('\u001b[32mHello\u001b[0m World\r\n'), 'Hello World\n');
@@ -54,6 +54,23 @@ test('parseCodexJsonlLine extracts exact token usage from turn.completed', () =>
     inputTokens: 1200,
     cachedInputTokens: 400,
     outputTokens: 350,
+    exact: true,
+  });
+});
+
+test('extractUsageObject extracts Antigravity ACP exact usage with cachedReadTokens', () => {
+  const usage = extractUsageObject({
+    totalTokens: 14284,
+    inputTokens: 14139,
+    outputTokens: 145,
+    thoughtTokens: 133,
+    cachedReadTokens: 8200,
+    cachedWriteTokens: 0,
+  });
+  assert.deepEqual(usage, {
+    inputTokens: 14139,
+    outputTokens: 145,
+    cachedInputTokens: 8200,
     exact: true,
   });
 });

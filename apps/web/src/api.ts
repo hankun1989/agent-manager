@@ -1,6 +1,7 @@
 import type {
   AgentConfig,
   ArtifactItem,
+  AttachmentItem,
   ChatMessage,
   CollaborationPlan,
   CreateRoomInput,
@@ -23,6 +24,7 @@ declare global {
       isElectron: boolean;
       platform: string;
       pickDirectory: () => Promise<string | null>;
+      getPathForFile?: (file: File) => string | null;
     };
   }
 }
@@ -115,10 +117,30 @@ export const api = {
     request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/pause`, { method: 'POST' }),
   resumeRoom: (id: string) =>
     request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/resume`, { method: 'POST' }),
-  sendMessage: (id: string, content: string, renegotiate = false) =>
+  // ==================== Attachments（拖放上传 & 零拷贝路径引用） ====================
+  uploadAttachments: (
+    scope: string,
+    files: Array<{ name: string; relativePath?: string; mimeType?: string; dataBase64: string }>,
+  ) =>
+    request<{ attachments: AttachmentItem[] }>('/api/attachments/upload', {
+      method: 'POST',
+      body: JSON.stringify({ scope, files }),
+    }),
+  referencePaths: (paths: string[]) =>
+    request<{ attachments: AttachmentItem[] }>('/api/attachments/reference', {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    }),
+
+  sendMessage: (
+    id: string,
+    content: string,
+    renegotiate = false,
+    attachments: AttachmentItem[] = [],
+  ) =>
     request<{ message: ChatMessage }>(`/api/rooms/${id}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ content, renegotiate }),
+      body: JSON.stringify({ content, renegotiate, attachments }),
     }),
 
   // ==================== Long-Term Memories ====================

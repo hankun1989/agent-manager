@@ -14,6 +14,7 @@ import {
 import {
   extractJsonObject,
   type AgentConfig,
+  type AttachmentItem,
   type CollaborationPlan,
   type CreateRoomInput,
   type MemoryEntry,
@@ -26,6 +27,7 @@ import {
 import Fastify from 'fastify';
 import { nanoid } from 'nanoid';
 import YAML from 'yaml';
+import { AttachmentStore, type UploadedFilePayload } from './attachments.js';
 import { AmDatabase } from './db.js';
 import { EventHub } from './hub.js';
 import { RoomOrchestrator } from './orchestrator.js';
@@ -102,6 +104,7 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
   const db = new AmDatabase(options?.dataDir);
   const hub = new EventHub();
   const orchestrator = new RoomOrchestrator(db, hub);
+  const attachments = new AttachmentStore(db.dataDir);
 
   await bootstrapAgentsIfEmpty(db);
 
@@ -136,6 +139,9 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
       updatedAt: now,
     });
 
+    const roomAttachments = Array.isArray(body.attachments) ? body.attachments : [];
+    for (const att of roomAttachments) attachments.registerPreview(att);
+
     const introMsg = db.saveMessage({
       id: `msg_${nanoid(10)}`,
       roomId: room.id,
@@ -151,6 +157,7 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
             ? `\n\n工作目录：\`${room.workspaceDir}\``
             : ''
       }`,
+      metadata: roomAttachments.length > 0 ? { attachments: roomAttachments } : undefined,
       createdAt: now,
     });
 
@@ -197,7 +204,7 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     scheduler.start();
   }
 
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, bodyLimit: 50 * 1024 * 1024 });
   app.addHook('onClose', async () => {
     scheduler.stop();
   });
@@ -379,6 +386,52 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     }
   });
 
+  // ==================== Attachments（拖放上传 / 粘贴截图 / 零拷贝路径引用） ====================
+
+  app.post<{ Body: { scope?: string; files: UploadedFilePayload[] } }>(
+    '/api/attachments/upload',
+    async (req, reply) => {
+      const files = req.body?.files;
+      if (!Array.isArray(files) || files.length === 0) {
+        return reply.code(400).send({ error: '请提供至少一个上传文件' });
+      }
+      try {
+        const items = await attachments.saveUploadedBatch(req.body.scope ?? 'draft', files);
+        return reply.code(201).send({ attachments: items });
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
+  app.post<{ Body: { paths: string[] } }>('/api/attachments/reference', async (req, reply) => {
+    const rawPaths = req.body?.paths;
+    if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+      return reply.code(400).send({ error: '请输入至少一个本机文件或文件夹路径' });
+    }
+    try {
+      const items: AttachmentItem[] = [];
+      for (const p of rawPaths) {
+        if (!p?.trim()) continue;
+        items.push(await attachments.referenceLocalPath(p));
+      }
+      return reply.code(201).send({ attachments: items });
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/api/attachments/preview/:id', async (req, reply) => {
+    const target = attachments.getPreviewTarget(req.params.id);
+    if (!target) return reply.code(404).send({ error: '附件预览不存在' });
+    try {
+      const buf = await fs.readFile(target.path);
+      return reply.type(target.mimeType).send(buf);
+    } catch {
+      return reply.code(404).send({ error: '原文件已不存在' });
+    }
+  });
+
   // ==================== Rooms & Git Worktree ====================
 
   app.get('/api/rooms', async () => ({ rooms: db.listRooms() }));
@@ -398,9 +451,16 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
   app.get<{ Params: { id: string } }>('/api/rooms/:id', async (req, reply) => {
     const room = db.getRoom(req.params.id);
     if (!room) return reply.code(404).send({ error: '任务群不存在' });
+    const messages = db.listMessages(room.id);
+    for (const m of messages) {
+      const list = m.metadata?.attachments as AttachmentItem[] | undefined;
+      if (Array.isArray(list)) {
+        for (const att of list) attachments.registerPreview(att);
+      }
+    }
     return {
       room,
-      messages: db.listMessages(room.id),
+      messages,
       artifacts: db.listArtifacts(room.id),
       usage: db.getRoomUsageSummary(room.id),
       running: orchestrator.isRunning(room.id),
@@ -504,24 +564,28 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { content: string; renegotiate?: boolean } }>(
-    '/api/rooms/:id/messages',
-    async (req, reply) => {
-      if (!req.body?.content?.trim()) {
-        return reply.code(400).send({ error: '消息内容不能为空' });
-      }
-      try {
-        const message = await orchestrator.handleUserMessage(
-          req.params.id,
-          req.body.content,
-          Boolean(req.body.renegotiate),
-        );
-        return { message };
-      } catch (err) {
-        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
-      }
-    },
-  );
+  app.post<{
+    Params: { id: string };
+    Body: { content?: string; renegotiate?: boolean; attachments?: AttachmentItem[] };
+  }>('/api/rooms/:id/messages', async (req, reply) => {
+    const text = req.body?.content?.trim() ?? '';
+    const msgAttachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+    if (!text && msgAttachments.length === 0) {
+      return reply.code(400).send({ error: '消息内容和附件不能同时为空' });
+    }
+    for (const att of msgAttachments) attachments.registerPreview(att);
+    try {
+      const message = await orchestrator.handleUserMessage(
+        req.params.id,
+        text,
+        Boolean(req.body?.renegotiate),
+        msgAttachments,
+      );
+      return { message };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
 
   // ==================== Long-Term Memories（跨任务长期记忆） ====================
 

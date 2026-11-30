@@ -70,7 +70,21 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
   }
 
   const modeArgs = accessMode === 'read_only' ? agent.readOnlyArgs : agent.writeArgs;
-  const args = buildCliArgs(agent.args, { prompt, cwd, promptFile: tempPromptFile }, modeArgs);
+  // 为原生支持图片参数的 CLI（如 Codex -i、Muse --image）自动附加照片路径
+  const imageFiles = (options.attachments ?? [])
+    .filter((a) => a.kind === 'image' && a.storedPath)
+    .map((a) => a.storedPath);
+  const extraImageArgs: string[] = [];
+  if (imageFiles.length > 0) {
+    const cmdName = path.basename(agent.command).toLowerCase();
+    if (cmdName.includes('codex')) {
+      for (const img of imageFiles) extraImageArgs.push('-i', img);
+    } else if (cmdName.includes('muse')) {
+      for (const img of imageFiles) extraImageArgs.push('--image', img);
+    }
+  }
+  const combinedModeArgs = [...(modeArgs ?? []), ...extraImageArgs];
+  const args = buildCliArgs(agent.args, { prompt, cwd, promptFile: tempPromptFile }, combinedModeArgs);
 
   try {
     return await new Promise<DriverRunResult>((resolve, reject) => {

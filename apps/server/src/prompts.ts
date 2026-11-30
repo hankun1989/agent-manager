@@ -2,6 +2,7 @@ import {
   extractJsonObject,
   type AgentConfig,
   type ArtifactItem,
+  type AttachmentItem,
   type ChatMessage,
   type CollaborationPlan,
   type MemoryEntry,
@@ -10,6 +11,29 @@ import {
   type WorkflowStep,
 } from '@am/shared';
 import { nanoid } from 'nanoid';
+
+/** 格式化用户附加的文件/照片/表格/文件夹或本地路径引用，注入到 CLI 上下文中 */
+export function formatAttachmentsBlock(attachments?: AttachmentItem[]): string {
+  if (!attachments || attachments.length === 0) return '';
+  const kindLabel: Record<AttachmentItem['kind'], string> = {
+    image: '照片/图片',
+    spreadsheet: '表格文件',
+    folder: '本地文件夹',
+    file: '文件',
+  };
+  const lines = attachments.map((a, idx) => {
+    const base = `${idx + 1}. [${kindLabel[a.kind]}] **${a.name}** — 本机绝对路径：\`${a.storedPath}\``;
+    if (a.kind === 'folder') {
+      const sample = a.sampleFiles?.length ? `\n   - 内含约 ${a.fileCount ?? a.sampleFiles.length} 个文件，示例：${a.sampleFiles.slice(0, 10).join(', ')}` : '';
+      return `${base}${sample}`;
+    }
+    if (a.textSnippet) {
+      return `${base}\n   - 内容摘要：\n\`\`\`\n${a.textSnippet.slice(0, 1500)}\n\`\`\``;
+    }
+    return base;
+  });
+  return `\n【用户附带的参考文件 / 照片 / 表格 / 文件夹（可直接按路径读取）】\n${lines.join('\n')}\n`;
+}
 
 /** 格式化跨任务长期记忆清单（优先置顶与最近沉淀，最多注入 8 条，控制上下文精炼） */
 export function formatWorkspaceMemories(memories: MemoryEntry[]): string {
@@ -49,8 +73,9 @@ export function buildNegotiationRound1Prompt(params: {
   priorProposals: Array<{ senderName: string; content: string }>;
   userFeedback?: string;
   memories?: MemoryEntry[];
+  attachments?: AttachmentItem[];
 }): string {
-  const { room, self, members, priorProposals, userFeedback, memories = [] } = params;
+  const { room, self, members, priorProposals, userFeedback, memories = [], attachments = [] } = params;
   const priorSection =
     priorProposals.length > 0
       ? `\n【前面同事已经发出的分工建议】\n${priorProposals
@@ -62,6 +87,7 @@ export function buildNegotiationRound1Prompt(params: {
     ? `\n【用户刚刚补充的调整意见（最高优先级）】\n${userFeedback}\n`
     : '';
   const memorySection = formatWorkspaceMemories(memories);
+  const attachmentSection = formatAttachmentsBlock(attachments);
 
   return `你现在身处「Agent Manager (AM)」多智能体项目工作群中。
 你的身份是：**${self.name}**（id="${self.id}"，slug="@${self.slug}"）。
@@ -75,7 +101,7 @@ ${room.objective}
 
 【工作目录】
 ${room.worktreePath ? `${room.worktreePath}（独立 Git Worktree 分支 ${room.worktreeBranch}）` : room.workspaceDir || '（未绑定代码目录，纯方案/内容协作模式）'}
-${memorySection}
+${attachmentSection}${memorySection}
 【本群全部成员与能力画像】
 ${formatMemberDirectory(members)}
 ${priorSection}${feedbackSection}
@@ -296,8 +322,9 @@ export function buildStepExecutionPrompt(params: {
   priorArtifacts: ArtifactItem[];
   recentUserNotes: ChatMessage[];
   memories?: MemoryEntry[];
+  attachments?: AttachmentItem[];
 }): string {
-  const { room, agent, role, step, plan, priorArtifacts, recentUserNotes, memories = [] } = params;
+  const { room, agent, role, step, plan, priorArtifacts, recentUserNotes, memories = [], attachments = [] } = params;
   const effectiveDir = room.worktreePath || room.workspaceDir;
   const writeInstruction =
     role?.writeAccess === 'workspace_write' && effectiveDir
@@ -319,6 +346,7 @@ export function buildStepExecutionPrompt(params: {
       ? `\n【用户在群里的最新补充指示】\n${recentUserNotes.map((m) => `- ${m.content}`).join('\n')}\n`
       : '';
   const memorySection = formatWorkspaceMemories(memories);
+  const attachmentSection = formatAttachmentsBlock(attachments);
 
   return `你现在处于「Agent Manager (AM)」项目工作群的**正式执行阶段**。
 
@@ -330,7 +358,7 @@ export function buildStepExecutionPrompt(params: {
 
 【总任务目标】
 ${room.title} — ${room.objective}
-${memorySection}
+${attachmentSection}${memorySection}
 【当前轮到你负责的环节（第 ${step.order}/${plan.steps.length} 步）】
 - 环节名称：${step.title}
 - 具体要求：${step.description}
@@ -376,26 +404,28 @@ export function buildMentionReplyPrompt(params: {
   role?: RoleAssignment;
   recentMessages: ChatMessage[];
   userMessage: string;
+  attachments?: AttachmentItem[];
 }): string {
-  const { room, agent, role, recentMessages, userMessage } = params;
+  const { room, agent, role, recentMessages, userMessage, attachments = [] } = params;
   const history = recentMessages
     .slice(-8)
     .map((m) => `[${m.senderName}${m.roleBadge ? ` · ${m.roleBadge}` : ''}]：${m.content.slice(0, 600)}`)
     .join('\n');
+  const attachmentSection = formatAttachmentsBlock(attachments);
 
   return `你是「Agent Manager (AM)」工作群成员 **${agent.name}**${
     role ? `（当前角色：${role.roleTitle}）` : ''
   }。
 任务目标：${room.title} — ${room.objective}
-工作目录：${room.workspaceDir || '无'}
-
+工作目录：${room.worktreePath || room.workspaceDir || '无'}
+${attachmentSection}
 【最近群聊上下文】
 ${history}
 
 【用户刚刚 @你 说】
 ${userMessage}
 
-请结合你的角色与上下文，用中文简洁、直接地回应用户。`;
+请结合你的角色、上下文与附带文件/路径，用中文简洁、直接地回应用户。`;
 }
 
 /**

@@ -1,6 +1,7 @@
 import type {
   AgentConfig,
   ArtifactItem,
+  AttachmentItem,
   ChatMessage,
   CollaborationPlan,
   MemoryEntry,
@@ -21,26 +22,32 @@ import {
   Copy,
   FileText,
   FolderOpen,
+  FolderPlus,
   GitBranch,
   GitMerge,
   Home,
   Layers,
+  Link2,
   Loader2,
   MessageSquarePlus,
+  Paperclip,
   Pause,
   Play,
   RefreshCw,
   Send,
   Settings2,
   Trash2,
+  Upload,
   Users,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, subscribeEvents } from './api';
+import { processDataTransfer, processFileList } from './attachments';
 import { AgentAvatar } from './components/AgentAvatar';
 import { AgentRegistryModal } from './components/AgentRegistryModal';
+import { AttachmentList } from './components/AttachmentList';
 import { CreateRoomModal } from './components/CreateRoomModal';
 import { MemoryModal } from './components/MemoryModal';
 import { PlanApprovalCard } from './components/PlanApprovalCard';
@@ -110,10 +117,19 @@ export function App() {
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
 
   const [inputText, setInputText] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<AttachmentItem[]>([]);
+  const [showPathBar, setShowPathBar] = useState(false);
+  const [pathInput, setPathInput] = useState('');
+  const [attachBusy, setAttachBusy] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [chatDragging, setChatDragging] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const chatBottomRef = useRef<HTMLDivElement>(null);
+  const filePickerRef = useRef<HTMLInputElement>(null);
+  const folderPickerRef = useRef<HTMLInputElement>(null);
+  const chatDragDepthRef = useRef(0);
   const activeRoomIdRef = useRef<string | null>(null);
   activeRoomIdRef.current = activeRoomId;
 
@@ -365,10 +381,111 @@ export function App() {
   };
 
   const handleSend = async (renegotiate = false) => {
-    if (!activeRoom || !inputText.trim()) return;
+    if (!activeRoom || (!inputText.trim() && pendingAttachments.length === 0)) return;
     const text = inputText.trim();
+    const toSend = pendingAttachments;
     setInputText('');
-    await api.sendMessage(activeRoom.id, text, renegotiate);
+    setPendingAttachments([]);
+    setAttachError(null);
+    await api.sendMessage(activeRoom.id, text, renegotiate, toSend);
+  };
+
+  const handleChatDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    chatDragDepthRef.current = 0;
+    setChatDragging(false);
+    if (!activeRoom) return;
+    setAttachBusy(true);
+    setAttachError(null);
+    try {
+      const added = await processDataTransfer(activeRoom.id, e.dataTransfer);
+      if (added.length > 0) setPendingAttachments((prev) => [...prev, ...added]);
+    } catch (err) {
+      setAttachError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAttachBusy(false);
+    }
+  };
+
+  const handleChatPaste = async (e: React.ClipboardEvent) => {
+    if (!activeRoom) return;
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imageFiles: Array<{ file: File }> = [];
+    for (let i = 0; i < items.length; i += 1) {
+      if (items[i].kind === 'file') {
+        const f = items[i].getAsFile();
+        if (f) imageFiles.push({ file: f });
+      }
+    }
+    if (imageFiles.length === 0) return;
+    e.preventDefault();
+    setAttachBusy(true);
+    setAttachError(null);
+    try {
+      const added = await processFileList(activeRoom.id, imageFiles);
+      setPendingAttachments((prev) => [...prev, ...added]);
+    } catch (err) {
+      setAttachError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAttachBusy(false);
+    }
+  };
+
+  const handleChatPickFiles = async (files: FileList | null) => {
+    if (!activeRoom || !files || files.length === 0) return;
+    setAttachBusy(true);
+    setAttachError(null);
+    try {
+      const list = Array.from(files).map((file) => ({
+        file,
+        relativePath: file.webkitRelativePath || undefined,
+      }));
+      const added = await processFileList(activeRoom.id, list);
+      setPendingAttachments((prev) => [...prev, ...added]);
+    } catch (err) {
+      setAttachError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAttachBusy(false);
+    }
+  };
+
+  const handleChatReferencePath = async () => {
+    const paths = pathInput
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (paths.length === 0) return;
+    setAttachBusy(true);
+    setAttachError(null);
+    try {
+      const res = await api.referencePaths(paths);
+      setPendingAttachments((prev) => [...prev, ...res.attachments]);
+      setPathInput('');
+      setShowPathBar(false);
+    } catch (err) {
+      setAttachError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAttachBusy(false);
+    }
+  };
+
+  const handlePickNativeFolderRef = async () => {
+    const picked = await window.amDesktop?.pickDirectory();
+    if (!picked) {
+      folderPickerRef.current?.click();
+      return;
+    }
+    setAttachBusy(true);
+    setAttachError(null);
+    try {
+      const res = await api.referencePaths([picked]);
+      setPendingAttachments((prev) => [...prev, ...res.attachments]);
+    } catch (err) {
+      setAttachError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAttachBusy(false);
+    }
   };
 
   const insertMention = (slug: string) => {
@@ -538,8 +655,59 @@ export function App() {
         </div>
       </aside>
 
-      {/* ==================== 中栏：阳光奶白群聊客厅 ==================== */}
-      <main className="flex min-w-0 flex-1 flex-col bg-[#FCF9F4]">
+      {/* ==================== 中栏：阳光奶白群聊客厅（支持全窗口拖放文件/照片/表格/文件夹） ==================== */}
+      <main
+        onDragEnter={(e) => {
+          if (!activeRoom) return;
+          e.preventDefault();
+          chatDragDepthRef.current += 1;
+          setChatDragging(true);
+        }}
+        onDragOver={(e) => {
+          if (!activeRoom) return;
+          e.preventDefault();
+        }}
+        onDragLeave={() => {
+          if (!activeRoom) return;
+          chatDragDepthRef.current = Math.max(0, chatDragDepthRef.current - 1);
+          if (chatDragDepthRef.current === 0) setChatDragging(false);
+        }}
+        onDrop={(e) => void handleChatDrop(e)}
+        className="relative flex min-w-0 flex-1 flex-col bg-[#FCF9F4]"
+      >
+        {chatDragging && activeRoom && (
+          <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-3xl border-2 border-dashed border-[#E07A48] bg-[#FFF4EB]/92 backdrop-blur-xs shadow-xl">
+            <Upload className="h-11 w-11 text-[#D46535]" />
+            <div className="mt-3 text-base font-bold text-[#BF5322]">
+              松手即可拖入文件、照片、表格或整个文件夹
+            </div>
+            <p className="mt-1 text-xs text-[#7A6555]">
+              Codex、Antigravity 等群成员将自动读取分析（照片支持直接看图）
+            </p>
+          </div>
+        )}
+
+        <input
+          ref={filePickerRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            void handleChatPickFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
+        <input
+          ref={folderPickerRef}
+          type="file"
+          multiple
+          webkitdirectory=""
+          className="hidden"
+          onChange={(e) => {
+            void handleChatPickFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
         {!activeRoom ? (
           <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
             <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-gradient-to-br from-[#FFF0E3] to-[#FFE2C8] ring-1 ring-[#F4C9A8] shadow-sm">
@@ -723,15 +891,19 @@ export function App() {
                   }
 
                   if (msg.senderType === 'user') {
+                    const msgAtts = (msg.metadata?.attachments as AttachmentItem[] | undefined) ?? [];
                     return (
                       <div key={msg.id} className="flex justify-end">
                         <div className="max-w-[82%] rounded-3xl rounded-tr-md border border-[#F4C9A8] bg-[#FFF0E3] px-4 py-3 text-sm text-[#3B281B] shadow-[0_2px_10px_rgba(200,110,50,0.08)]">
                           <div className="mb-1 flex items-center justify-end gap-2 text-[11px] text-[#C05A2B]">
                             <span className="font-semibold">{msg.senderName}</span>
                           </div>
-                          <div className="am-markdown">
-                            <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
-                          </div>
+                          {msg.content && (
+                            <div className="am-markdown">
+                              <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
+                            </div>
+                          )}
+                          {msgAtts.length > 0 && <AttachmentList items={msgAtts} />}
                         </div>
                       </div>
                     );
@@ -815,40 +987,122 @@ export function App() {
               </div>
             </div>
 
-            {/* 底部群聊输入框 */}
+            {/* 底部群聊输入框（支持拖放文件/照片/表格/文件夹、粘贴截图、引用本机路径） */}
             <div className="border-t border-[#EAE0D3] bg-white/90 px-5 py-3">
               <div className="mx-auto max-w-4xl">
-                <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[#7A6555]">
-                  <span>呼叫某位成员：</span>
-                  {activeMembers.map((m) => (
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7A6555]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span>呼叫某位成员：</span>
+                    {activeMembers.map((m) => (
+                      <button
+                        key={m.id}
+                        onClick={() => insertMention(m.slug)}
+                        className="flex items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2 py-0.5 font-mono text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3] hover:text-[#C85A2B]"
+                      >
+                        <AgentAvatar agent={m} size="xs" />@{m.slug}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* 附件与路径引用快捷按钮栏 */}
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
-                      key={m.id}
-                      onClick={() => insertMention(m.slug)}
-                      className="flex items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2 py-0.5 font-mono text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3] hover:text-[#C85A2B]"
+                      type="button"
+                      onClick={() => filePickerRef.current?.click()}
+                      className="flex items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2.5 py-1 text-[11px] font-medium text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3]"
+                      title="选择文件、照片或 Excel/CSV 表格（也可直接拖进窗口或 Cmd+V 粘贴截图）"
                     >
-                      <AgentAvatar agent={m} size="xs" />@{m.slug}
+                      <Paperclip className="h-3 w-3 text-[#D96B38]" /> 文件/照片/表格
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => void handlePickNativeFolderRef()}
+                      className="flex items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2.5 py-1 text-[11px] font-medium text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3]"
+                      title="拖入或选择整个文件夹"
+                    >
+                      <FolderPlus className="h-3 w-3 text-[#C97612]" /> 文件夹
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowPathBar((v) => !v)}
+                      className={`flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-medium transition ${
+                        showPathBar
+                          ? 'border-[#35855E] bg-[#EAF8F1] text-[#266B4C]'
+                          : 'border-[#E6DBCD] bg-[#FAF6F0] text-[#4A3A2E] hover:border-[#35855E] hover:bg-[#EAF8F1]'
+                      }`}
+                      title="零拷贝直接引用本机文件或文件夹绝对路径"
+                    >
+                      <Link2 className="h-3 w-3 text-[#35855E]" /> 引用路径
+                    </button>
+                  </div>
                 </div>
+
+                {/* 零拷贝本机路径引用输入框 */}
+                {showPathBar && (
+                  <div className="mb-2 flex items-center gap-2 rounded-2xl border border-[#BCE2CE] bg-[#F2FBF6] px-3 py-2">
+                    <Link2 className="h-3.5 w-3.5 shrink-0 text-[#2F7A57]" />
+                    <input
+                      value={pathInput}
+                      onChange={(e) => setPathInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleChatReferencePath();
+                        }
+                      }}
+                      placeholder="粘贴本机路径（文件/照片/表格/文件夹），如 ~/Desktop/报表.xlsx，回车即引用"
+                      className="flex-1 bg-transparent font-mono text-xs text-[#2E221B] placeholder-[#7C9A8C] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={attachBusy || !pathInput.trim()}
+                      onClick={() => void handleChatReferencePath()}
+                      className="rounded-xl bg-[#3F8E68] px-3 py-1 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-40"
+                    >
+                      添加引用
+                    </button>
+                  </div>
+                )}
+
+                {attachError && (
+                  <div className="mb-2 rounded-xl border border-[#F3C2C2] bg-[#FFF2F2] px-3 py-1.5 text-xs text-[#B83B3B]">
+                    {attachError}
+                  </div>
+                )}
+
+                {attachBusy && (
+                  <div className="mb-2 flex items-center gap-1.5 text-xs text-[#C85A2B]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在处理拖入的文件 / 路径…
+                  </div>
+                )}
+
+                <AttachmentList
+                  items={pendingAttachments}
+                  compact
+                  onRemove={(id) =>
+                    setPendingAttachments((prev) => prev.filter((item) => item.id !== id))
+                  }
+                />
 
                 <div className="flex items-end gap-2">
                   <textarea
                     rows={2}
                     value={inputText}
                     onChange={(e) => setInputText(e.target.value)}
+                    onPaste={(e) => void handleChatPaste(e)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
                         void handleSend(false);
                       }
                     }}
-                    placeholder="在群里说话吧（用 @codex / @antigravity 可定向让某位成员回复，Shift+Enter 换行）…"
+                    placeholder="在群里说话，或直接拖入文件/照片/表格/文件夹、Cmd+V 粘贴截图（用 @codex / @antigravity 定向提问）…"
                     className="flex-1 resize-none rounded-2xl border border-[#E2D6C7] bg-[#FCF9F4] px-3.5 py-2.5 text-sm text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:bg-white focus:outline-none"
                   />
                   {activeRoom.status === 'pending_approval' && (
                     <button
                       onClick={() => void handleSend(true)}
-                      disabled={!inputText.trim()}
+                      disabled={!inputText.trim() && pendingAttachments.length === 0}
                       className="rounded-2xl border border-[#F2C98A] bg-[#FEF5E2] px-3.5 py-2.5 text-xs font-semibold text-[#B86A14] hover:bg-[#FDEBC7] disabled:opacity-40"
                     >
                       按意见重议
@@ -856,7 +1110,7 @@ export function App() {
                   )}
                   <button
                     onClick={() => void handleSend(false)}
-                    disabled={!inputText.trim()}
+                    disabled={!inputText.trim() && pendingAttachments.length === 0}
                     className="flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-40"
                   >
                     <Send className="h-3.5 w-3.5" /> 发送
