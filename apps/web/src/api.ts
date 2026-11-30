@@ -11,6 +11,7 @@ import type {
   RoomActivityItem,
   RoomGitStatus,
   RoutineTask,
+  SequencedServerEvent,
   ServerEvent,
   UpsertAgentInput,
   UpsertMemoryInput,
@@ -109,7 +110,12 @@ export const api = {
       usage: UsageSummary;
       running: boolean;
       activities: RoomActivityItem[];
+      latestSeq?: number;
     }>(`/api/rooms/${id}`),
+  getEventsAfter: (afterSeq: number) =>
+    request<{ reset: boolean; latestSeq: number; events: SequencedServerEvent[] }>(
+      `/api/events?afterSeq=${afterSeq}`,
+    ),
   deleteRoom: (id: string) => request<{ deleted: boolean }>(`/api/rooms/${id}`, { method: 'DELETE' }),
   getRoomGit: (id: string) => request<{ git: RoomGitStatus }>(`/api/rooms/${id}/git`),
   mergeRoomGit: (id: string, commitMessage?: string) =>
@@ -197,15 +203,32 @@ export const api = {
     request<{ routine: RoutineTask; room: Room }>(`/api/routines/${id}/run`, { method: 'POST' }),
 };
 
-/** 创建带自动重连与重连回调的 WebSocket 事件订阅 */
+let latestReceivedSeq = 0;
+
+/** 同步服务端快照携带的最新事件游标，避免重连回放重复旧事件 */
+export function syncEventCursor(seq?: number) {
+  if (typeof seq === 'number' && Number.isFinite(seq) && seq > latestReceivedSeq) {
+    latestReceivedSeq = seq;
+  }
+}
+
+/** 创建带单调序号游标回放（afterSeq）与降级全量快照的 WebSocket 事件订阅 */
 export function subscribeEvents(
   onEvent: (event: ServerEvent) => void,
-  onReconnect?: () => void,
+  onFullResync?: () => void,
 ): () => void {
   let ws: WebSocket | null = null;
   let closed = false;
   let hasOpenedOnce = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const dispatchSequenced = (evt: SequencedServerEvent) => {
+    if (typeof evt._seq === 'number') {
+      if (evt._seq <= latestReceivedSeq) return;
+      latestReceivedSeq = evt._seq;
+    }
+    onEvent(evt);
+  };
 
   const connect = () => {
     if (closed) return;
@@ -215,14 +238,34 @@ export function subscribeEvents(
     ws = new WebSocket(`${protocol}//${window.location.host}/ws${query}`);
     ws.onopen = () => {
       if (hasOpenedOnce) {
-        onReconnect?.();
+        // 断线重连后优先按游标精准回放增量事件；若服务重启或超出缓冲窗口则降级全量拉取快照
+        if (latestReceivedSeq > 0) {
+          void api
+            .getEventsAfter(latestReceivedSeq)
+            .then((res) => {
+              if (res.reset) {
+                latestReceivedSeq = res.latestSeq;
+                onFullResync?.();
+                return;
+              }
+              for (const item of res.events) {
+                dispatchSequenced(item);
+              }
+              syncEventCursor(res.latestSeq);
+            })
+            .catch(() => {
+              onFullResync?.();
+            });
+        } else {
+          onFullResync?.();
+        }
       }
       hasOpenedOnce = true;
     };
     ws.onmessage = (evt) => {
       try {
-        const parsed = JSON.parse(String(evt.data)) as ServerEvent;
-        onEvent(parsed);
+        const parsed = JSON.parse(String(evt.data)) as SequencedServerEvent;
+        dispatchSequenced(parsed);
       } catch {
         // 忽略非法帧
       }

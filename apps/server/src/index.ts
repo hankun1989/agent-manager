@@ -66,6 +66,8 @@ async function buildAgentConfig(
     outputParser: input.outputParser,
     readOnlyArgs: input.readOnlyArgs,
     writeArgs: input.writeArgs,
+    defaultModel: input.defaultModel?.trim() || undefined,
+    preferredEffort: input.preferredEffort ?? existing?.preferredEffort,
     env: input.env,
     avatarColor: input.avatarColor ?? existing?.avatarColor ?? '#6366f1',
     icon: (input.icon ?? input.name.slice(0, 2)).toUpperCase(),
@@ -163,6 +165,7 @@ export async function createServer(options?: {
       worktreePath: worktreeInfo?.worktreePath,
       worktreeBranch: worktreeInfo?.worktreeBranch,
       baseBranch: worktreeInfo?.baseBranch,
+      executionEffort: body.executionEffort,
       routineId: body.routineId,
       status: 'briefing',
       memberIds: body.memberIds,
@@ -289,10 +292,15 @@ export async function createServer(options?: {
           : process.cwd(),
   }));
 
-  // ==================== WebSocket 实时事件流 ====================
+  // ==================== WebSocket 实时事件流 & 增量游标回放 ====================
   app.get('/ws', { websocket: true }, (socket) => {
     hub.addClient(socket);
     socket.on('close', () => hub.removeClient(socket));
+  });
+
+  app.get<{ Querystring: { afterSeq?: string } }>('/api/events', async (req) => {
+    const afterSeq = Number.parseInt(req.query.afterSeq ?? '', 10);
+    return hub.replayAfter(afterSeq);
   });
 
   // ==================== Agent Registry ====================
@@ -329,6 +337,10 @@ export async function createServer(options?: {
         outputParser: req.body.outputParser ?? existing.outputParser,
         readOnlyArgs: req.body.readOnlyArgs ?? existing.readOnlyArgs,
         writeArgs: req.body.writeArgs ?? existing.writeArgs,
+        defaultModel:
+          req.body.defaultModel !== undefined ? req.body.defaultModel : existing.defaultModel,
+        preferredEffort:
+          req.body.preferredEffort !== undefined ? req.body.preferredEffort : existing.preferredEffort,
         env: req.body.env ?? existing.env,
         avatarColor: req.body.avatarColor ?? existing.avatarColor,
         icon: req.body.icon ?? existing.icon,
@@ -534,6 +546,7 @@ export async function createServer(options?: {
         objective: body.objective,
         workspaceDir: body.workspaceDir,
         useWorktree: Boolean(body.useWorktree),
+        executionEffort: body.executionEffort,
         memberIds: body.memberIds,
         facilitatorId: body.facilitatorId,
         autoStartNegotiation: body.autoStartNegotiation,
@@ -568,6 +581,7 @@ export async function createServer(options?: {
       usage: db.getRoomUsageSummary(room.id),
       running,
       activities,
+      latestSeq: hub.getLatestSeq(),
     };
   });
 

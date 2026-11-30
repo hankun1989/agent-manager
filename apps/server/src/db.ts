@@ -168,10 +168,13 @@ export class AmDatabase {
     `);
 
     // 兼容旧版库文件的平滑增量迁移
+    this.ensureColumn('agents', 'default_model', 'TEXT');
+    this.ensureColumn('agents', 'preferred_effort', 'TEXT');
     this.ensureColumn('rooms', 'use_worktree', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('rooms', 'worktree_path', 'TEXT');
     this.ensureColumn('rooms', 'worktree_branch', 'TEXT');
     this.ensureColumn('rooms', 'base_branch', 'TEXT');
+    this.ensureColumn('rooms', 'execution_effort', 'TEXT');
     this.ensureColumn('rooms', 'routine_id', 'TEXT');
   }
 
@@ -193,6 +196,10 @@ export class AmDatabase {
       outputParser: row.output_parser as AgentConfig['outputParser'],
       readOnlyArgs: row.read_only_args_json ? (JSON.parse(String(row.read_only_args_json)) as string[]) : undefined,
       writeArgs: row.write_args_json ? (JSON.parse(String(row.write_args_json)) as string[]) : undefined,
+      defaultModel: row.default_model ? String(row.default_model) : undefined,
+      preferredEffort: row.preferred_effort
+        ? (String(row.preferred_effort) as AgentConfig['preferredEffort'])
+        : undefined,
       env: row.env_json ? (JSON.parse(String(row.env_json)) as Record<string, string>) : undefined,
       avatarColor: String(row.avatar_color),
       icon: String(row.icon),
@@ -235,10 +242,10 @@ export class AmDatabase {
       .prepare(
         `INSERT INTO agents (
           id, name, slug, protocol, command, args_json, prompt_mode, output_parser,
-          read_only_args_json, write_args_json, env_json, avatar_color, icon,
+          read_only_args_json, write_args_json, default_model, preferred_effort, env_json, avatar_color, icon,
           capabilities_json, enabled, is_builtin, detected, detected_path, detected_version,
           health_status, health_message, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           name=excluded.name,
           slug=excluded.slug,
@@ -249,6 +256,8 @@ export class AmDatabase {
           output_parser=excluded.output_parser,
           read_only_args_json=excluded.read_only_args_json,
           write_args_json=excluded.write_args_json,
+          default_model=excluded.default_model,
+          preferred_effort=excluded.preferred_effort,
           env_json=excluded.env_json,
           avatar_color=excluded.avatar_color,
           icon=excluded.icon,
@@ -273,6 +282,8 @@ export class AmDatabase {
         agent.outputParser,
         agent.readOnlyArgs ? JSON.stringify(agent.readOnlyArgs) : null,
         agent.writeArgs ? JSON.stringify(agent.writeArgs) : null,
+        agent.defaultModel ?? null,
+        agent.preferredEffort ?? null,
         agent.env ? JSON.stringify(agent.env) : null,
         agent.avatarColor,
         agent.icon,
@@ -307,6 +318,9 @@ export class AmDatabase {
       worktreePath: row.worktree_path ? String(row.worktree_path) : undefined,
       worktreeBranch: row.worktree_branch ? String(row.worktree_branch) : undefined,
       baseBranch: row.base_branch ? String(row.base_branch) : undefined,
+      executionEffort: row.execution_effort
+        ? (String(row.execution_effort) as Room['executionEffort'])
+        : undefined,
       routineId: row.routine_id ? String(row.routine_id) : undefined,
       status: row.status as RoomStatus,
       memberIds: JSON.parse(String(row.member_ids_json)) as string[],
@@ -337,9 +351,9 @@ export class AmDatabase {
       .prepare(
         `INSERT INTO rooms (
           id, title, objective, workspace_dir, use_worktree, worktree_path, worktree_branch,
-          base_branch, routine_id, status, member_ids_json,
+          base_branch, execution_effort, routine_id, status, member_ids_json,
           facilitator_id, current_step_index, plan_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title=excluded.title,
           objective=excluded.objective,
@@ -348,6 +362,7 @@ export class AmDatabase {
           worktree_path=excluded.worktree_path,
           worktree_branch=excluded.worktree_branch,
           base_branch=excluded.base_branch,
+          execution_effort=excluded.execution_effort,
           routine_id=excluded.routine_id,
           status=excluded.status,
           member_ids_json=excluded.member_ids_json,
@@ -365,6 +380,7 @@ export class AmDatabase {
         room.worktreePath ?? null,
         room.worktreeBranch ?? null,
         room.baseBranch ?? null,
+        room.executionEffort ?? null,
         room.routineId ?? null,
         room.status,
         JSON.stringify(room.memberIds),
@@ -389,6 +405,7 @@ export class AmDatabase {
           worktree_path=?,
           worktree_branch=?,
           base_branch=?,
+          execution_effort=?,
           routine_id=?,
           status=?,
           member_ids_json=?,
@@ -406,6 +423,7 @@ export class AmDatabase {
         room.worktreePath ?? null,
         room.worktreeBranch ?? null,
         room.baseBranch ?? null,
+        room.executionEffort ?? null,
         room.routineId ?? null,
         room.status,
         JSON.stringify(room.memberIds),

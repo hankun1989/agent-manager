@@ -1,4 +1,9 @@
-import type { AgentConfig, DiscoveredCliCandidate, UpsertAgentInput } from '@am/shared';
+import type {
+  AgentConfig,
+  DiscoveredCliCandidate,
+  ReasoningEffort,
+  UpsertAgentInput,
+} from '@am/shared';
 import {
   CheckCircle2,
   Eye,
@@ -33,6 +38,8 @@ const EMPTY_FORM: UpsertAgentInput = {
   outputParser: 'plain_text',
   readOnlyArgs: [],
   writeArgs: [],
+  defaultModel: '',
+  preferredEffort: 'auto',
   avatarColor: '#E07A48',
   icon: '',
   enabled: true,
@@ -79,6 +86,8 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
       outputParser: agent.outputParser,
       readOnlyArgs: agent.readOnlyArgs,
       writeArgs: agent.writeArgs,
+      defaultModel: agent.defaultModel ?? '',
+      preferredEffort: agent.preferredEffort ?? 'auto',
       avatarColor: agent.avatarColor,
       icon: agent.icon,
       enabled: agent.enabled,
@@ -399,9 +408,19 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                         <span className="rounded-md bg-[#F4ECE0] px-1.5 py-0.5 font-mono text-[11px] text-[#6E5B4D]">
                           @{a.slug}
                         </span>
-                        <span className="rounded-md bg-[#FFF0E3] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#C85A2B]">
+                         <span className="rounded-md bg-[#FFF0E3] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#C85A2B]">
                           {a.protocol}
                         </span>
+                        {a.defaultModel && (
+                          <span className="rounded-md bg-[#F2EEFF] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#6C5CE7]">
+                            {a.defaultModel}
+                          </span>
+                        )}
+                        {a.preferredEffort && a.preferredEffort !== 'auto' && (
+                          <span className="rounded-md bg-[#EAF8F1] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#2F7A57]">
+                            推理:{a.preferredEffort}
+                          </span>
+                        )}
                         {!a.enabled && (
                           <span className="rounded-md bg-[#EAE0D3] px-1.5 py-0.5 text-[10px] text-[#6E5B4D]">
                             已隐藏
@@ -692,6 +711,36 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                     <option value="fast">极速响应（适合快评、调研）</option>
                     <option value="balanced">均衡主力（适合编码与日常交付）</option>
                     <option value="deep">深度推理（适合架构规划与复杂审查）</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-[#5A483B]">指定模型 ID（可选，留空沿用 CLI 默认最强配置）</span>
+                  <input
+                    value={form.defaultModel ?? ''}
+                    onChange={(e) => setForm({ ...form, defaultModel: e.target.value })}
+                    placeholder="如：gpt-6.2-sol 或 gemini-4-neon（留空走默认）"
+                    className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 font-mono text-sm text-[#2E221B]"
+                  />
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-[#5A483B]">正式执行/审查推理强度</span>
+                  <select
+                    value={form.preferredEffort ?? 'auto'}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        preferredEffort: e.target.value as ReasoningEffort,
+                      })
+                    }
+                    className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 text-sm text-[#2E221B]"
+                  >
+                    <option value="auto">自动（沿用工具默认设置）</option>
+                    <option value="low">轻量快速 (low)</option>
+                    <option value="medium">均衡标准 (medium)</option>
+                    <option value="high">深度推理 (high)</option>
+                    <option value="xhigh">极限推演 (xhigh · 最强思考)</option>
                   </select>
                 </label>
               </div>

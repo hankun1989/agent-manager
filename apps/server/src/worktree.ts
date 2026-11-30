@@ -85,6 +85,68 @@ export async function cleanupRoomWorktree(room: Room): Promise<void> {
   }
 }
 
+/**
+ * 轻量提取工作区顶层结构快照（零外部工具开销，供协商阶段让成员结合真实项目目录提出靠谱分工）
+ */
+export async function buildWorkspaceSnapshot(dir?: string): Promise<string> {
+  if (!dir) return '';
+  try {
+    const stat = await fs.stat(dir);
+    if (!stat.isDirectory()) return '';
+  } catch {
+    return '';
+  }
+
+  const ignore = new Set(['.git', 'node_modules', 'dist', 'build', 'out', 'release', '.next', '.DS_Store']);
+  const entries: string[] = [];
+  try {
+    const top = await fs.readdir(dir, { withFileTypes: true });
+    for (const item of top.slice(0, 30)) {
+      if (ignore.has(item.name)) continue;
+      if (item.isDirectory()) {
+        let subNames: string[] = [];
+        try {
+          const subs = await fs.readdir(path.join(dir, item.name), { withFileTypes: true });
+          subNames = subs
+            .filter((s) => !ignore.has(s.name))
+            .slice(0, 8)
+            .map((s) => (s.isDirectory() ? `${s.name}/` : s.name));
+        } catch {
+          // ignore
+        }
+        entries.push(
+          subNames.length > 0 ? `- ${item.name}/ (${subNames.join(', ')})` : `- ${item.name}/`,
+        );
+      } else if (item.isFile()) {
+        entries.push(`- ${item.name}`);
+      }
+    }
+  } catch {
+    return '';
+  }
+  return entries.length > 0 ? entries.join('\n') : '';
+}
+
+/**
+ * 采集当前工作区/Worktree 的紧凑 Git Diff 摘要（自动注入给交叉审查员，杜绝“只听汇报不看真实代码改动”）
+ */
+export async function captureWorkspaceDiffForReview(room: Room, maxChars = 7000): Promise<string> {
+  const status = await getRoomGitStatus(room);
+  if (!status.isGitRepo) return '';
+  if (status.changedFiles.length === 0 && !status.diffText.trim()) {
+    return '（当前 Git 工作区无未提交变更或新增提交）';
+  }
+  const filesSummary = status.changedFiles
+    .slice(0, 25)
+    .map((f) => `  ${f.status} ${f.path}`)
+    .join('\n');
+  const diffSnippet =
+    status.diffText.length > maxChars
+      ? `${status.diffText.slice(0, maxChars)}\n...（Diff 已截断前 ${maxChars} 字符）`
+      : status.diffText;
+  return `变更文件 (${status.changedFiles.length} 个，领先提交 ${status.aheadCommits})：\n${filesSummary}\n\nDiff 详情：\n\`\`\`diff\n${diffSnippet}\n\`\`\``;
+}
+
 /** 读取任务群当前工作区（或独立 Worktree）的文件变更与 Diff 快照 */
 export async function getRoomGitStatus(room: Room): Promise<RoomGitStatus> {
   const effectiveDir = room.worktreePath || room.workspaceDir;

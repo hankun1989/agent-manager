@@ -26,6 +26,9 @@ export interface AgentCapabilities {
   speedTier: SpeedTier;
 }
 
+/** 推理深度档位（供支持推理强度的 CLI/ACP 动态调配） */
+export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high' | 'xhigh';
+
 /** 单个本地 CLI / ACP 成员配置 */
 export interface AgentConfig {
   id: string;
@@ -38,6 +41,10 @@ export interface AgentConfig {
   outputParser: OutputParser;
   readOnlyArgs?: string[];
   writeArgs?: string[];
+  /** 可选：显式指定的模型标识（留空则沿用本机 CLI 默认配置） */
+  defaultModel?: string;
+  /** 可选：该成员在正式执行环节偏好的推理强度 */
+  preferredEffort?: ReasoningEffort;
   env?: Record<string, string>;
   avatarColor: string;
   icon: string;
@@ -63,6 +70,8 @@ export interface UpsertAgentInput {
   outputParser: OutputParser;
   readOnlyArgs?: string[];
   writeArgs?: string[];
+  defaultModel?: string;
+  preferredEffort?: ReasoningEffort;
   env?: Record<string, string>;
   avatarColor?: string;
   icon?: string;
@@ -89,6 +98,8 @@ export interface RoleAssignment {
 
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
 
+export type ReviewVerdict = 'pass' | 'request_changes' | 'blocked';
+
 export interface WorkflowStep {
   id: string;
   order: number;
@@ -96,8 +107,14 @@ export interface WorkflowStep {
   description: string;
   assigneeAgentId: string;
   reviewerAgentId?: string;
+  /** 可选：步骤级细粒度权限覆盖（如实现工程师在前期调研步骤保持 read_only） */
+  writeAccess?: 'read_only' | 'workspace_write';
   expectedDeliverable: string;
+  /** 可选：依赖的前置步骤序号（为空时表示仅按需依赖前序写步骤，无冲突的连续只读步骤可并行） */
+  dependsOnOrders?: number[];
   status: StepStatus;
+  reviewVerdict?: ReviewVerdict;
+  reworkCount?: number;
   startedAt?: string;
   finishedAt?: string;
   artifactId?: string;
@@ -107,6 +124,8 @@ export interface CollaborationPlan {
   version: number;
   summary: string;
   rationale: string;
+  /** 互评收敛要点或权限边界说明（展示在拍板卡片帮助用户决策） */
+  consensusNotes?: string;
   roles: RoleAssignment[];
   steps: WorkflowStep[];
   approved: boolean;
@@ -128,6 +147,8 @@ export interface Room {
   worktreeBranch?: string;
   /** 独立 Worktree 基于哪个基础分支创建 */
   baseBranch?: string;
+  /** 本任务群在正式执行与审查阶段的推理档位偏好（例如开启深度攻坚拉满高推理） */
+  executionEffort?: ReasoningEffort;
   /** 若由定时例行任务触发，记录来源 routineId */
   routineId?: string;
   status: RoomStatus;
@@ -166,6 +187,8 @@ export interface CreateRoomInput {
   workspaceDir?: string;
   /** 是否为该任务群自动创建独立 Git Worktree 分支（防止多任务改动冲突） */
   useWorktree?: boolean;
+  /** 本群执行阶段推理强度偏好（如 high / xhigh 开启深度攻坚） */
+  executionEffort?: ReasoningEffort;
   memberIds: string[];
   facilitatorId?: string;
   autoStartNegotiation?: boolean;
@@ -371,7 +394,8 @@ export interface RoomActivityItem {
   updatedAt: string;
 }
 
-/** WebSocket 服务端实时推送事件 */
+/** 带单调递增事件序号的服务端信封（供 WebSocket 断线游标补拉与去重） */
+export type SequencedServerEvent = ServerEvent & { _seq?: number };
 export type ServerEvent =
   | { type: 'room:updated'; room: Room }
   | { type: 'room:deleted'; roomId: string }

@@ -6,6 +6,7 @@ import {
   type ChatMessage,
   type CollaborationPlan,
   type MemoryEntry,
+  type ReviewVerdict,
   type RoleAssignment,
   type Room,
   type WorkflowStep,
@@ -64,7 +65,7 @@ export function formatMemberDirectory(members: AgentConfig[]): string {
 }
 
 /**
- * 协商第 1 轮提示词：成员根据自身能力与本次任务特点，自荐角色并给出分工建议
+ * 协商第 1 轮提示词：成员结合真实工作区目录快照、自身能力与本次任务特点，自荐角色并给出分工建议
  */
 export function buildNegotiationRound1Prompt(params: {
   room: Room;
@@ -74,14 +75,28 @@ export function buildNegotiationRound1Prompt(params: {
   userFeedback?: string;
   memories?: MemoryEntry[];
   attachments?: AttachmentItem[];
+  workspaceSnapshot?: string;
 }): string {
-  const { room, self, members, priorProposals, userFeedback, memories = [], attachments = [] } = params;
+  const {
+    room,
+    self,
+    members,
+    priorProposals,
+    userFeedback,
+    memories = [],
+    attachments = [],
+    workspaceSnapshot,
+  } = params;
   const priorSection =
     priorProposals.length > 0
       ? `\n【前面同事已经发出的分工建议】\n${priorProposals
           .map((p) => `- ${p.senderName}：\n${p.content}`)
           .join('\n\n')}\n`
-      : '\n（你是本轮首位发言的成员）\n';
+      : '';
+
+  const snapshotSection = workspaceSnapshot
+    ? `\n【工作区真实目录结构速览（由系统零开销提取，可直接据此拆解模块）】\n${workspaceSnapshot}\n`
+    : '';
 
   const feedbackSection = userFeedback
     ? `\n【用户刚刚补充的调整意见（最高优先级）】\n${userFeedback}\n`
@@ -101,31 +116,80 @@ ${room.objective}
 
 【工作目录】
 ${room.worktreePath ? `${room.worktreePath}（独立 Git Worktree 分支 ${room.worktreeBranch}）` : room.workspaceDir || '（未绑定代码目录，纯方案/内容协作模式）'}
-${attachmentSection}${memorySection}
+${snapshotSection}${attachmentSection}${memorySection}
 【本群全部成员与能力画像】
 ${formatMemberDirectory(members)}
 ${priorSection}${feedbackSection}
-请你结合自己的能力特点与本次任务性质，**无需扫描目录或执行任何工具命令，直接快速响应**，用**简洁自然的中文（控制在 150 字以内）**发言：
-1. 你最适合在这次任务里担任什么角色、负责哪一环？
-2. 你建议其他同事分别担任什么角色？谁先干、谁后干、谁做审查？`;
+请你结合自己的能力画像、上方工作区结构与任务性质，**无需额外执行耗时扫描命令，直接快速响应**，用**简洁自然的中文（控制在 160 字以内）**发言：
+1. 你最适合承担哪一环、需要只读还是可写权限、产出什么可验证交付物？
+2. 你建议其他同事怎样互补配合（谁先谁后、哪些只读分析步骤可并行、谁负责交叉审查）？`;
 }
 
 /**
- * 协商第 2 轮提示词：由议程整理员将群聊讨论收敛为结构化《角色与流程草案》JSON
+ * 协商第 1.5 轮（交叉互评与分歧收敛）：由另一位核心成员审视首轮各方自荐，消除职责重叠或漏项
+ */
+export function buildNegotiationCritiquePrompt(params: {
+  room: Room;
+  critic: AgentConfig;
+  facilitator: AgentConfig;
+  members: AgentConfig[];
+  proposals: Array<{ senderName: string; content: string }>;
+  userFeedback?: string;
+}): string {
+  const { room, critic, facilitator, members, proposals, userFeedback } = params;
+  const proposalsText = proposals
+    .map((p) => `- **${p.senderName}**：${p.content.replace(/\s+/g, ' ').slice(0, 360)}`)
+    .join('\n');
+  const feedbackSection = userFeedback ? `\n【用户意见】${userFeedback}\n` : '';
+
+  return `你是工作群成员 **${critic.name}**。当前仍处于**只读协商阶段**（严禁修改文件或执行写命令）。
+刚才全群 ${members.length} 位同事已完成首轮自荐发言，接下来将由 **${facilitator.name}** 整理最终分工卡片。
+
+【任务目标】${room.title} — ${room.objective}
+${feedbackSection}
+【首轮全员自荐发言】
+${proposalsText}
+
+请你站在**交叉互评与协作收敛**角度，用**精炼中文（120 字以内，不要执行工具命令）**快速给出校准意见：
+1. 各方自荐是否有职责重叠、权限冲突或关键遗漏环节？
+2. 给出最合理的收敛建议（谁主写、谁只读并行、谁做关键代码/结果审查）。`;
+}
+
+/**
+ * 协商第 2 轮提示词：由议程整理员将首轮自荐 + 交叉互评收敛为结构化《角色与流程草案》JSON
  */
 export function buildNegotiationPlanPrompt(params: {
   room: Room;
   facilitator: AgentConfig;
   members: AgentConfig[];
   proposals: Array<{ senderName: string; content: string }>;
+  critiqueNote?: { senderName: string; content: string };
   userFeedback?: string;
   previousPlan?: CollaborationPlan;
+  workspaceSnapshot?: string;
 }): string {
-  const { room, facilitator, members, proposals, userFeedback, previousPlan } = params;
+  const {
+    room,
+    facilitator,
+    members,
+    proposals,
+    critiqueNote,
+    userFeedback,
+    previousPlan,
+    workspaceSnapshot,
+  } = params;
 
   const proposalsText = proposals
-    .map((p) => `### ${p.senderName} 的发言\n${p.content}`)
+    .map((p) => `### ${p.senderName} 的自荐发言\n${p.content}`)
     .join('\n\n');
+
+  const critiqueSection = critiqueNote
+    ? `\n【交叉互评与分歧校准（${critiqueNote.senderName}）】\n${critiqueNote.content}\n`
+    : '';
+
+  const snapshotSection = workspaceSnapshot
+    ? `\n【工作区顶层结构速览】\n${workspaceSnapshot}\n`
+    : '';
 
   const prevPlanText = previousPlan
     ? `\n【上一版分工草案（供参考修订）】\n${JSON.stringify(previousPlan, null, 2)}\n`
@@ -136,23 +200,24 @@ export function buildNegotiationPlanPrompt(params: {
     : '';
 
   return `你是本工作群的议程整理员 **${facilitator.name}**。当前仍处于**只读协商阶段**，严禁改动本地文件。
-请综合以下任务需求、全员能力画像和群内讨论，输出一份最终的《角色分工与执行流程草案》，提交给用户拍板。
+请综合以下任务需求、工作区结构、全员能力画像、首轮自荐与交叉互评，输出一份最终的《角色分工与执行流程草案》，提交给用户拍板。
 
 【任务标题】${room.title}
 【任务需求】${room.objective}
 【工作目录】${room.workspaceDir || '（无代码目录）'}
-
+${snapshotSection}
 【本群成员清单（请严格使用下方精确的 agentId）】
 ${formatMemberDirectory(members)}
 
 【本轮群内讨论记录】
 ${proposalsText}
-${prevPlanText}${feedbackText}
+${critiqueSection}${prevPlanText}${feedbackText}
 请**只输出一个合法的 JSON 对象**（可用 \`\`\`json 代码块包裹），不要附加其他解释文字，字段必须严格符合如下结构：
 \`\`\`json
 {
   "summary": "一句话总结本次协作策略",
   "rationale": "简述为什么这样分配角色与先后顺序",
+  "consensusNotes": "一句话说明群内互评达成的共识、并行安排或权限边界",
   "roles": [
     {
       "agentId": "必须严格匹配上方清单中的 id",
@@ -168,6 +233,7 @@ ${prevPlanText}${feedbackText}
       "description": "该环节需要完成的具体工作说明",
       "assigneeAgentId": "负责该环节的 agentId",
       "reviewerAgentId": "可选：负责审查该环节的另一个 agentId（如不需要则省略或置空字符串）",
+      "dependsOnOrders": [],
       "expectedDeliverable": "该环节的明确交付物"
     }
   ]
@@ -176,13 +242,14 @@ ${prevPlanText}${feedbackText}
 
 规则约束：
 1. roles 必须覆盖全部 ${members.length} 位进群成员，每人一个最契合本次任务的动态角色。
-2. steps 保持精炼高效，控制在 2~5 个核心环节之间，形成清晰流水线。
-3. 同一时间只有真正需要写代码/落盘的环节才给 workspace_write，其余规划/调研/审查角色保持 read_only。`;
+2. steps 保持精炼高效，控制在 2~5 个核心环节之间；若前两个环节均为独立只读调研/方案设计，可将它们的 dependsOnOrders 置为 [] 以便系统并行加速执行；后续依赖前序产出的步骤填入前置步骤序号（如 [1, 2]）。
+3. 只有真正需要写代码/落盘且成员具备 canEditFiles 能力的角色才给 workspace_write，其余规划/调研/审查角色保持 read_only。`;
 }
 
 interface RawPlanPayload {
   summary?: string;
   rationale?: string;
+  consensusNotes?: string;
   roles?: Array<{
     agentId?: string;
     agentName?: string;
@@ -195,6 +262,8 @@ interface RawPlanPayload {
     description?: string;
     assigneeAgentId?: string;
     reviewerAgentId?: string;
+    writeAccess?: string;
+    dependsOnOrders?: number[];
     expectedDeliverable?: string;
   }>;
 }
@@ -234,9 +303,12 @@ export function normalizeOrFallbackPlan(
       roles.push({
         agentId: member.id,
         agentName: member.name,
-        roleTitle: (r.roleTitle ?? '协作成员').trim(),
-        responsibilities: (r.responsibilities ?? member.capabilities.summary).trim(),
-        writeAccess: r.writeAccess === 'workspace_write' ? 'workspace_write' : 'read_only',
+        roleTitle: String(r.roleTitle ?? '协作成员').trim(),
+        responsibilities: String(r.responsibilities ?? member.capabilities.summary).trim(),
+        writeAccess:
+          r.writeAccess === 'workspace_write' && member.capabilities.canEditFiles
+            ? 'workspace_write'
+            : 'read_only',
       });
     }
   }
@@ -260,14 +332,28 @@ export function normalizeOrFallbackPlan(
       const assignee = resolveMember(s.assigneeAgentId) ?? members[idx % members.length];
       if (!assignee) return;
       const reviewer = resolveMember(s.reviewerAgentId);
+      const order = idx + 1;
+      const rawDeps = Array.isArray(s.dependsOnOrders)
+        ? s.dependsOnOrders
+            .map((n) => Number(n))
+            .filter((n) => Number.isInteger(n) && n >= 1 && n < order)
+        : undefined;
+      const stepWriteAccess =
+        s.writeAccess === 'read_only'
+          ? 'read_only'
+          : s.writeAccess === 'workspace_write' && assignee.capabilities.canEditFiles
+            ? 'workspace_write'
+            : undefined;
       steps.push({
         id: `step_${nanoid(6)}`,
-        order: idx + 1,
-        title: (s.title ?? `执行环节 ${idx + 1}`).trim(),
-        description: (s.description ?? room.objective).trim(),
+        order,
+        title: String(s.title ?? `执行环节 ${order}`).trim(),
+        description: String(s.description ?? room.objective).trim(),
         assigneeAgentId: assignee.id,
         reviewerAgentId: reviewer && reviewer.id !== assignee.id ? reviewer.id : undefined,
-        expectedDeliverable: (s.expectedDeliverable ?? '阶段性总结与交付结果').trim(),
+        writeAccess: stepWriteAccess,
+        dependsOnOrders: rawDeps,
+        expectedDeliverable: String(s.expectedDeliverable ?? '阶段性总结与交付结果').trim(),
         status: 'pending',
       });
     });
@@ -302,8 +388,11 @@ export function normalizeOrFallbackPlan(
 
   return {
     version,
-    summary: (parsed?.summary ?? `由 ${members.map((m) => m.name).join('、')} 按角色协同推进「${room.title}」`).trim(),
-    rationale: (parsed?.rationale ?? '综合各位成员在本任务中的能力画像与群内协商意见制定。').trim(),
+    summary: String(
+      parsed?.summary ?? `由 ${members.map((m) => m.name).join('、')} 按角色协同推进「${room.title}」`,
+    ).trim(),
+    rationale: String(parsed?.rationale ?? '综合各位成员在本任务中的能力画像与群内协商意见制定。').trim(),
+    consensusNotes: parsed?.consensusNotes ? String(parsed.consensusNotes).trim() : undefined,
     roles,
     steps,
     approved: false,
@@ -323,11 +412,23 @@ export function buildStepExecutionPrompt(params: {
   recentUserNotes: ChatMessage[];
   memories?: MemoryEntry[];
   attachments?: AttachmentItem[];
+  reworkFeedback?: { reviewerName: string; reviewContent: string; mustFix?: string[] };
 }): string {
-  const { room, agent, role, step, plan, priorArtifacts, recentUserNotes, memories = [], attachments = [] } = params;
+  const {
+    room,
+    agent,
+    role,
+    step,
+    plan,
+    priorArtifacts,
+    recentUserNotes,
+    memories = [],
+    attachments = [],
+    reworkFeedback,
+  } = params;
   const effectiveDir = room.worktreePath || room.workspaceDir;
   const writeInstruction =
-    role?.writeAccess === 'workspace_write' && effectiveDir
+    role?.writeAccess === 'workspace_write' && agent.capabilities.canEditFiles && effectiveDir
       ? `你可以在工作目录 \`${effectiveDir}\`${
           room.worktreeBranch ? `（独立 Git Worktree 分支 \`${room.worktreeBranch}\`，与主分支物理隔离）` : ''
         } 中直接读取、修改或创建必要文件并运行验证命令。`
@@ -345,6 +446,13 @@ export function buildStepExecutionPrompt(params: {
     recentUserNotes.length > 0
       ? `\n【用户在群里的最新补充指示】\n${recentUserNotes.map((m) => `- ${m.content}`).join('\n')}\n`
       : '';
+  const reworkSection = reworkFeedback
+    ? `\n【重要：审查员 ${reworkFeedback.reviewerName} 提出了返工修改要求，请逐条修复并验证】\n${
+        reworkFeedback.mustFix?.length
+          ? `必改清单：\n${reworkFeedback.mustFix.map((item, i) => `${i + 1}. ${item}`).join('\n')}\n\n`
+          : ''
+      }审查详情：\n${reworkFeedback.reviewContent.slice(0, 3000)}\n`
+    : '';
   const memorySection = formatWorkspaceMemories(memories);
   const attachmentSection = formatAttachmentsBlock(attachments);
 
@@ -363,7 +471,7 @@ ${attachmentSection}${memorySection}
 - 环节名称：${step.title}
 - 具体要求：${step.description}
 - 预期交付物：${step.expectedDeliverable}
-${userNotesText}
+${reworkSection}${userNotesText}
 【前序环节已沉淀的产物】
 ${artifactsText}
 
@@ -371,7 +479,7 @@ ${artifactsText}
 }
 
 /**
- * 步骤审查提示词：当环节配置了 reviewerAgentId 时自动触发只读交叉审查
+ * 步骤审查提示词：同时注入负责人交付摘要与工作区真实 Git Diff，要求输出可读评价 + 结构化裁决
  */
 export function buildStepReviewPrompt(params: {
   room: Room;
@@ -380,19 +488,42 @@ export function buildStepReviewPrompt(params: {
   step: WorkflowStep;
   assigneeName: string;
   deliverableContent: string;
+  gitDiffSummary?: string;
 }): string {
-  const { room, reviewer, reviewerRole, step, assigneeName, deliverableContent } = params;
+  const { room, reviewer, reviewerRole, step, assigneeName, deliverableContent, gitDiffSummary } = params;
+  const diffBlock = gitDiffSummary
+    ? `\n【工作区真实 Git 代码变更快照（请与负责人的汇报交叉核对）】\n${gitDiffSummary}\n`
+    : '';
+
   return `你是本工作群的 **${reviewer.name}**（角色：${reviewerRole?.roleTitle ?? '质量审查员'}）。当前为**只读审查环节**，请不要改动文件。
 
-同事 **${assigneeName}** 刚刚完成了第 ${step.order} 步「${step.title}」。
+同事 **${assigneeName}** 刚刚提交了第 ${step.order} 步「${step.title}」。
 总任务目标：${room.objective}
+本环节预期交付物：${step.expectedDeliverable}
 
-【${assigneeName} 的交付内容】
-${deliverableContent.slice(0, 6000)}
+【${assigneeName} 的交付说明】
+${deliverableContent.slice(0, 5500)}
+${diffBlock}
+请先用简明清晰的中文（≤280 字）输出审查意见（是否达标、关键风险或亮点），并在**消息最末尾**附带如下 JSON 裁决块（verdict 取值为 "pass" 通过、"request_changes" 需返工修改、"blocked" 存在严重阻塞）：
+\`\`\`json
+{"verdict": "pass", "mustFix": []}
+\`\`\``;
+}
 
-请用简明清晰的中文（≤300 字）输出审查结论：
-1. 是否达到本环节预期交付物要求（${step.expectedDeliverable}）？
-2. 指出 1~3 个最关键的风险点、遗漏或改进建议（若无明显问题直接给出“通过”并说明亮点）。`;
+/** 从审查员回复中提取结构化裁决（未输出 JSON 时对无明显拒绝语义的回复兼容为 pass） */
+export function parseReviewDecision(raw: string): { verdict: ReviewVerdict; mustFix: string[] } {
+  const parsed = extractJsonObject<{ verdict?: string; mustFix?: unknown }>(raw);
+  const v = String(parsed?.verdict ?? '').trim().toLowerCase();
+  const mustFix = Array.isArray(parsed?.mustFix)
+    ? parsed.mustFix.map((x) => String(x).trim()).filter(Boolean)
+    : [];
+  if (v === 'request_changes' || v === 'changes_requested' || v === 'rework') {
+    return { verdict: 'request_changes', mustFix };
+  }
+  if (v === 'blocked' || v === 'reject' || v === 'failed') {
+    return { verdict: 'blocked', mustFix };
+  }
+  return { verdict: 'pass', mustFix };
 }
 
 /**

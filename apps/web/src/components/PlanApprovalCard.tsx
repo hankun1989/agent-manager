@@ -110,6 +110,12 @@ export function PlanApprovalCard({
           </div>
           <p className="mt-1.5 text-sm font-semibold text-[#2E221B]">{draft.summary}</p>
           <p className="mt-0.5 text-xs text-[#7A6555]">{draft.rationale}</p>
+          {draft.consensusNotes && (
+            <p className="mt-1.5 rounded-xl border border-[#F0DFCE] bg-white/80 px-2.5 py-1 text-[11px] text-[#6E5B4D]">
+              <span className="font-semibold text-[#B86A14]">互评共识：</span>
+              {draft.consensusNotes}
+            </p>
+          )}
         </div>
 
         {isLatestPending && !draft.approved && (
@@ -288,6 +294,11 @@ export function PlanApprovalCard({
                         {s.order}
                       </span>
                       <span className="font-semibold text-[#2E221B]">{s.title}</span>
+                      {idx > 0 && Array.isArray(s.dependsOnOrders) && s.dependsOnOrders.length === 0 && (
+                        <span className="rounded-md bg-[#EAF8F1] px-1.5 py-0.5 text-[10px] font-medium text-[#2F7A57]">
+                          可并行
+                        </span>
+                      )}
                     </div>
                     <p className="mt-1 pl-7 text-[11px] text-[#6E5B4D]">{s.description}</p>
                     <p className="mt-1 pl-7 text-[11px] text-[#8C7767]">

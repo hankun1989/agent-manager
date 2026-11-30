@@ -1,0 +1,244 @@
+import type {
+  AgentConfig,
+  AttachmentItem,
+  ChatMessage,
+  CollaborationPlan,
+  RoomActivityItem,
+  UsageSummary,
+} from '@am/shared';
+import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
+import { memo, useState } from 'react';
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { AgentAvatar } from './AgentAvatar';
+import { AttachmentList } from './AttachmentList';
+import { PlanApprovalCard } from './PlanApprovalCard';
+import { UsageSummaryCard } from './UsageSummaryCard';
+
+export function formatElapsed(startedIso?: string, nowMs = Date.now()): string {
+  if (!startedIso) return '0s';
+  const sec = Math.max(0, Math.floor((nowMs - new Date(startedIso).getTime()) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m${String(s).padStart(2, '0')}s`;
+}
+
+function extractLatestThoughtLine(thinking?: string): string {
+  if (!thinking) return '';
+  const lines = thinking
+    .split('\n')
+    .map((l) => l.replace(/[*`#>]+/g, '').trim())
+    .filter(Boolean);
+  const last = lines[lines.length - 1] ?? '';
+  if (!last) return '';
+  const cleaned = last.replace(/\/bin\/(?:z?sh|bash)\s+-l?c\s+['"]?(.*?)['"]?$/, '$1').trim();
+  return cleaned.length > 76 ? `${cleaned.slice(0, 74)}…` : cleaned;
+}
+
+interface Props {
+  msg: ChatMessage;
+  agent?: AgentConfig;
+  agentById: Map<string, AgentConfig>;
+  activeMembers: AgentConfig[];
+  activity?: RoomActivityItem;
+  /** 仅流式进行中的消息才传入动态跳动的 nowMs，确保已完成消息零重渲染 */
+  liveNowMs?: number;
+  isLatestPendingPlan: boolean;
+  latestRoomPlan?: CollaborationPlan;
+  actionBusy: boolean;
+  onApprovePlan: (editedPlan: CollaborationPlan) => Promise<void>;
+  onRenegotiate: (feedback: string) => Promise<void>;
+}
+
+/**
+ * 独立 memo 化的单条消息组件：隔离高频流式 delta 与秒表跳动，避免长对话整树重渲染
+ */
+export const ChatMessageItem = memo(function ChatMessageItem({
+  msg,
+  agent,
+  agentById,
+  activeMembers,
+  activity,
+  liveNowMs,
+  isLatestPendingPlan,
+  latestRoomPlan,
+  actionBusy,
+  onApprovePlan,
+  onRenegotiate,
+}: Props) {
+  const [isThinkingOpen, setIsThinkingOpen] = useState(false);
+
+  if (msg.kind === 'plan_card' && msg.metadata?.plan) {
+    const cardPlan = msg.metadata.plan as CollaborationPlan;
+    return (
+      <PlanApprovalCard
+        plan={isLatestPendingPlan && latestRoomPlan ? latestRoomPlan : cardPlan}
+        members={activeMembers}
+        isLatestPending={isLatestPendingPlan}
+        busy={actionBusy}
+        onApprove={onApprovePlan}
+        onRenegotiate={onRenegotiate}
+      />
+    );
+  }
+
+  if (msg.kind === 'usage_card' && msg.metadata?.usage) {
+    return (
+      <UsageSummaryCard
+        usage={msg.metadata.usage as UsageSummary}
+        agentById={agentById}
+        title="任务完结 · 各 CLI 用量统计报告"
+      />
+    );
+  }
+
+  if (msg.senderType === 'system') {
+    const isErr = msg.kind === 'error';
+    const isStepStart = msg.kind === 'step_start';
+    return (
+      <div
+        className={`rounded-2xl border px-4 py-2.5 text-xs ${
+          isErr
+            ? 'border-[#F3C2C2] bg-[#FFF3F3] text-[#B83B3B]'
+            : isStepStart
+              ? 'border-[#BCE2CE] bg-[#EFFAF4] text-[#266B4C]'
+              : 'border-[#EAE0D3] bg-[#F6F0E6] text-[#665345]'
+        }`}
+      >
+        <div className="am-markdown">
+          <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
+        </div>
+      </div>
+    );
+  }
+
+  if (msg.senderType === 'user') {
+    const msgAtts = (msg.metadata?.attachments as AttachmentItem[] | undefined) ?? [];
+    return (
+      <div className="flex justify-end">
+        <div className="max-w-[82%] rounded-3xl rounded-tr-md border border-[#F4C9A8] bg-[#FFF0E3] px-4 py-3 text-sm text-[#3B281B] shadow-[0_2px_10px_rgba(200,110,50,0.08)]">
+          <div className="mb-1 flex items-center justify-end gap-2 text-[11px] text-[#C05A2B]">
+            <span className="font-semibold">{msg.senderName}</span>
+          </div>
+          {msg.content && (
+            <div className="am-markdown">
+              <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
+            </div>
+          )}
+          {msgAtts.length > 0 && <AttachmentList items={msgAtts} />}
+        </div>
+      </div>
+    );
+  }
+
+  const isErrBubble = msg.kind === 'error';
+  const isMsgStreaming = !isErrBubble && (Boolean(msg.metadata?.streaming) || Boolean(activity));
+  const startedIso = String(activity?.startedAt ?? msg.metadata?.startedAt ?? msg.createdAt);
+  const elapsedLabel = formatElapsed(startedIso, liveNowMs ?? Date.now());
+  const finishedDurationMs =
+    typeof msg.metadata?.durationMs === 'number' ? msg.metadata.durationMs : undefined;
+  const liveDetail =
+    activity?.detail || extractLatestThoughtLine(msg.thinking) || '正在唤醒进程并梳理上下文…';
+
+  return (
+    <div className="flex items-start gap-3">
+      <div
+        className={`relative shrink-0 rounded-2xl transition ${
+          isMsgStreaming ? 'ring-2 ring-[#E07A48]/45 animate-pulse' : ''
+        }`}
+      >
+        <AgentAvatar agent={agent} nameFallback={msg.senderName} size="md" />
+      </div>
+      <div
+        className={`min-w-0 flex-1 rounded-3xl rounded-tl-md border px-4 py-3 shadow-[0_2px_10px_rgba(120,85,50,0.05)] transition ${
+          isErrBubble
+            ? 'border-[#F3C8C8] bg-[#FFF6F6]'
+            : isMsgStreaming
+              ? 'border-[#E07A48]/55 bg-white ring-1 ring-[#F4C9A8]/55'
+              : 'border-[#EAE0D3] bg-white'
+        }`}
+      >
+        <div className="mb-1.5 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-bold text-[#2E221B]">{msg.senderName}</span>
+          {msg.roleBadge && (
+            <span className="rounded-lg bg-[#FFF0E3] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
+              {msg.roleBadge}
+            </span>
+          )}
+          {isMsgStreaming ? (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[#F0C8A8] bg-[#FFF4EB] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
+              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+              正在工作 · {elapsedLabel}
+            </span>
+          ) : finishedDurationMs ? (
+            <span className="rounded-full bg-[#F4ECE0] px-2 py-0.5 text-[10px] text-[#7A6555]">
+              耗时 {(finishedDurationMs / 1000).toFixed(1)}s
+            </span>
+          ) : null}
+          <span className="text-[10px] text-[#A28F80]">
+            {new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            })}
+          </span>
+        </div>
+
+        {(Boolean(msg.thinking) || isMsgStreaming) && (
+          <div className="mb-2.5 overflow-hidden rounded-xl border border-[#EDE2D3] bg-[#FAF6F0]">
+            <button
+              type="button"
+              onClick={() => setIsThinkingOpen((v) => !v)}
+              className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] font-medium text-[#7A6555] hover:text-[#2E221B]"
+            >
+              {isMsgStreaming ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E07A48]" />
+              ) : isThinkingOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="shrink-0">思考与工具执行过程</span>
+              {!isThinkingOpen && (
+                <span className="ml-1 truncate font-mono text-[10px] font-normal text-[#8C7767]">
+                  · {liveDetail}
+                </span>
+              )}
+            </button>
+            {isMsgStreaming && <div className="am-shimmer-bar h-0.5 w-full" />}
+            {isThinkingOpen && msg.thinking && (
+              <pre className="max-h-56 overflow-y-auto border-t border-[#EDE2D3] px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-[#6E5B4D]">
+                {msg.thinking}
+              </pre>
+            )}
+          </div>
+        )}
+
+        {!msg.content && isMsgStreaming ? (
+          <div className="flex items-center gap-2 text-xs text-[#6E5B4D]">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E07A48]" />
+            <span className="truncate">{liveDetail}</span>
+          </div>
+        ) : (
+          <>
+            <div className={`am-markdown ${isErrBubble ? 'text-[#B83B3B]' : ''}`}>
+              <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
+            </div>
+            {isMsgStreaming && Boolean(msg.content.trim()) && (
+              <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#F2D9C2] bg-[#FFF8F2] px-3 py-1.5 text-[11px] text-[#8C5B38]">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#E07A48]" />
+                  <span className="truncate">
+                    <strong>{msg.senderName}</strong> 正在继续执行：{liveDetail}
+                  </span>
+                </span>
+                <span className="shrink-0 font-mono text-[10px] text-[#B86A14]">{elapsedLabel}</span>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+});

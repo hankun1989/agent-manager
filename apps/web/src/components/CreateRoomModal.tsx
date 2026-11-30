@@ -1,4 +1,4 @@
-import type { AgentConfig, AttachmentItem, CreateRoomInput } from '@am/shared';
+import type { AgentConfig, AttachmentItem, CreateRoomInput, ReasoningEffort } from '@am/shared';
 import { FolderOpen, FolderPlus, GitBranch, Link2, Paperclip, Rocket, Upload, Users, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { api } from '../api';
@@ -19,6 +19,7 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
   const [objective, setObjective] = useState('');
   const [workspaceDir, setWorkspaceDir] = useState(defaultWorkspaceDir === '/' ? '' : defaultWorkspaceDir);
   const [useWorktree, setUseWorktree] = useState(false);
+  const [executionEffort, setExecutionEffort] = useState<ReasoningEffort>('auto');
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [showPathInput, setShowPathInput] = useState(false);
   const [pathDraft, setPathDraft] = useState('');
@@ -126,6 +127,7 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
         objective: objective.trim(),
         workspaceDir: workspaceDir.trim(),
         useWorktree: useWorktree && Boolean(workspaceDir.trim()),
+        executionEffort: executionEffort === 'auto' ? undefined : executionEffort,
         memberIds: selectedIds,
         facilitatorId: facilitatorId || selectedIds[0],
         autoStartNegotiation: true,
@@ -326,6 +328,21 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
                 </span>
               </label>
             )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E6DBCD] bg-[#FAF4EB] px-3 py-2 text-[11px] text-[#5A483B]">
+              <span>
+                <strong>执行与审查推理深度</strong>（协商阶段自动轻量提速，拍板开工后按此档位调度）
+              </span>
+              <select
+                value={executionEffort}
+                onChange={(e) => setExecutionEffort(e.target.value as ReasoningEffort)}
+                className="rounded-xl border border-[#DFD2C1] bg-white px-2.5 py-1 text-xs font-medium text-[#3A2B20]"
+              >
+                <option value="auto">均衡自适应（沿用成员默认）</option>
+                <option value="high">深度攻坚（全员拉升至 High）</option>
+                <option value="xhigh">极限推演（最强思考 XHigh）</option>
+              </select>
+            </div>
           </div>
 
           <div className="space-y-2">

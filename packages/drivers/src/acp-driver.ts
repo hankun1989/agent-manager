@@ -316,6 +316,27 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
           throw new Error('ACP session/new 未返回有效的 sessionId');
         }
 
+        // 按需设置 ACP 会话的模型与推理档位（容错调用：若某 ACP 实现不支持对应方法则静默忽略）
+        if (agent.defaultModel?.trim()) {
+          await sendRequest('session/set_model', {
+            sessionId,
+            modelId: agent.defaultModel.trim(),
+          }).catch(() => {});
+        }
+        const acpEffort = (() => {
+          if (options.phaseHint === 'negotiate') return 'low';
+          if (options.effortOverride && options.effortOverride !== 'auto') return options.effortOverride;
+          if (agent.preferredEffort && agent.preferredEffort !== 'auto') return agent.preferredEffort;
+          return undefined;
+        })();
+        if (acpEffort) {
+          await sendRequest('session/set_config_option', {
+            sessionId,
+            configId: 'thought_level',
+            value: acpEffort,
+          }).catch(() => {});
+        }
+
         // 构造 ACP 多模态 prompt（正文 + 图片 base64 内容块，支持 Antigravity 直接看图）
         const promptBlocks: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }];
         const imageAttachments = (options.attachments ?? []).filter(

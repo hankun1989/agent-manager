@@ -344,3 +344,133 @@ test('P0 安全与可靠性回归：防绕过拍板、错版审批拦截、本�
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('P1 协作升级验证：交叉互评收敛、只读步骤并行、审查 request_changes 自动返工闭环与 afterSeq 增量回放', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'am-p1-test-'));
+  const flagFile = path.join(tmpDir, 'review-once.flag');
+  const srv = await createServer({ dataDir: tmpDir, enableScheduler: false });
+
+  try {
+    // Mock 脚本：支持自荐、交叉互评、生成带并行只读步骤与审查步骤的方案，且审查员首次打回 request_changes、复审 pass
+    const mockP1Script = `
+      const fs = require('node:fs');
+      const p = process.argv[process.argv.length - 1] || '';
+      const flag = ${JSON.stringify(flagFile)};
+      if (p.includes('只输出一个合法的 JSON 对象')) {
+        console.log(JSON.stringify({
+          summary: '双轨只读并行 + 审查自动返工方案',
+          rationale: '先并行调研，再落地并严格审查',
+          consensusNotes: '经交叉互评确认：步骤 1 与步骤 2 无依赖可并行只读推进',
+          roles: [
+            { agentId: 'p1-a', agentName: 'P1-A', roleTitle: '架构与审查', responsibilities: '前端调研与代码审查', writeAccess: 'read_only' },
+            { agentId: 'p1-b', agentName: 'P1-B', roleTitle: '核心实现', responsibilities: '后端调研与编码交付', writeAccess: 'workspace_write' }
+          ],
+          steps: [
+            { title: '前端模块盘点', description: '只读盘点前端', assigneeAgentId: 'p1-a', writeAccess: 'read_only', dependsOnOrders: [], expectedDeliverable: '前端清单' },
+            { title: '后端接口盘点', description: '只读盘点后端', assigneeAgentId: 'p1-b', writeAccess: 'read_only', dependsOnOrders: [], expectedDeliverable: '后端清单' },
+            { title: '核心代码交付', description: '实现并经受审查', assigneeAgentId: 'p1-b', reviewerAgentId: 'p1-a', writeAccess: 'workspace_write', dependsOnOrders: [1, 2], expectedDeliverable: '完整实现' }
+          ]
+        }));
+      } else if (p.includes('JSON 裁决块')) {
+        if (!fs.existsSync(flag)) {
+          fs.writeFileSync(flag, '1');
+          console.log('发现边界未处理，请补充空值校验。\\n\`\`\`json\\n{"verdict":"request_changes","mustFix":["补充空值校验"]}\\n\`\`\`');
+        } else {
+          console.log('空值校验已补齐，复审通过！\\n\`\`\`json\\n{"verdict":"pass","mustFix":[]}\\n\`\`\`');
+        }
+      } else {
+        console.log('已完成环节输出');
+      }
+    `;
+
+    const mkAgent = async (name: string, slug: string, canEdit: boolean) => {
+      const r = await srv.app.inject({
+        method: 'POST',
+        url: '/api/agents',
+        payload: {
+          name,
+          slug,
+          protocol: 'cli',
+          command: process.execPath,
+          args: ['-e', mockP1Script, '{{prompt}}'],
+          promptMode: 'arg',
+          outputParser: 'plain_text',
+          defaultModel: 'mock-strong-v1',
+          preferredEffort: 'high',
+          capabilities: {
+            summary: `${name} 能力`,
+            strengths: ['协作'],
+            canEditFiles: canEdit,
+            canRunCommands: canEdit,
+            speedTier: 'balanced',
+          },
+        },
+      });
+      assert.equal(r.statusCode, 201);
+      return r.json().agent as { id: string; defaultModel?: string; preferredEffort?: string };
+    };
+
+    const a = await mkAgent('P1-A', 'p1-a', false);
+    const b = await mkAgent('P1-B', 'p1-b', true);
+    assert.equal(a.defaultModel, 'mock-strong-v1');
+    assert.equal(a.preferredEffort, 'high');
+
+    const seqBefore = srv.hub.getLatestSeq();
+
+    const roomRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/rooms',
+      payload: {
+        title: 'P1 全链路验证',
+        objective: '验证互评、只读并行与审查自动返工',
+        workspaceDir: tmpDir,
+        executionEffort: 'xhigh',
+        memberIds: [a.id, b.id],
+        facilitatorId: a.id,
+      },
+    });
+    assert.equal(roomRes.statusCode, 201);
+    const roomId = roomRes.json().room.id as string;
+
+    await waitForRoomStatus(async () => srv.db.getRoom(roomId)!.status, 'pending_approval');
+    const pendingRoom = srv.db.getRoom(roomId)!;
+    assert.equal(pendingRoom.executionEffort, 'xhigh');
+    assert.ok(pendingRoom.plan?.consensusNotes?.includes('并行'));
+
+    // 验证群聊中产生了「交叉互评」发言
+    const negMsgs = srv.db.listMessages(roomId);
+    assert.ok(negMsgs.some((m) => m.roleBadge === '交叉互评'));
+
+    // 批准执行：触发步骤 1&2 并行只读 + 步骤 3 首次 request_changes 自动返工 + 复审 pass
+    const appRes = await srv.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/approve`,
+      payload: {},
+    });
+    assert.equal(appRes.statusCode, 200);
+
+    await waitForRoomStatus(async () => srv.db.getRoom(roomId)!.status, 'completed');
+    const doneRoom = srv.db.getRoom(roomId)!;
+    assert.equal(doneRoom.plan?.steps[2].reworkCount, 1);
+    assert.equal(doneRoom.plan?.steps[2].reviewVerdict, 'pass');
+
+    const allMsgs = srv.db.listMessages(roomId);
+    assert.ok(allMsgs.some((m) => m.content.includes('并行唤醒')));
+    assert.ok(allMsgs.some((m) => m.content.includes('返工修复')));
+
+    // 验证 /api/events?afterSeq 增量游标回放
+    const replayRes = await srv.app.inject({
+      method: 'GET',
+      url: `/api/events?afterSeq=${seqBefore}`,
+    });
+    assert.equal(replayRes.statusCode, 200);
+    const replayData = replayRes.json() as { reset: boolean; latestSeq: number; events: Array<{ _seq: number }> };
+    assert.equal(replayData.reset, false);
+    assert.ok(replayData.events.length > 5);
+    assert.ok(replayData.events[0]._seq > seqBefore);
+  } finally {
+    await srv.app.close();
+    srv.db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

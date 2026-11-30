@@ -1,4 +1,4 @@
-import { runAgent } from '@am/drivers';
+import { runAgent, type DriverPhaseHint } from '@am/drivers';
 import type {
   AgentConfig,
   ArtifactItem,
@@ -9,18 +9,22 @@ import type {
   Room,
   RoomActivityItem,
   RoomStatus,
+  WorkflowStep,
 } from '@am/shared';
 import { nanoid } from 'nanoid';
 import type { AmDatabase } from './db.js';
 import type { EventHub } from './hub.js';
 import {
   buildMentionReplyPrompt,
+  buildNegotiationCritiquePrompt,
   buildNegotiationPlanPrompt,
   buildNegotiationRound1Prompt,
   buildStepExecutionPrompt,
   buildStepReviewPrompt,
   normalizeOrFallbackPlan,
+  parseReviewDecision,
 } from './prompts.js';
+import { buildWorkspaceSnapshot, captureWorkspaceDiffForReview } from './worktree.js';
 
 function summarizeLiveDetail(rawText: string, fallback: string): string {
   const lines = rawText
@@ -192,6 +196,7 @@ export class RoomOrchestrator {
     agent: AgentConfig;
     prompt: string;
     accessMode: 'read_only' | 'workspace_write';
+    phaseHint?: DriverPhaseHint;
     kind: ChatMessage['kind'];
     roleBadge?: string;
     stageLabel?: string;
@@ -205,6 +210,7 @@ export class RoomOrchestrator {
       agent,
       prompt,
       accessMode,
+      phaseHint,
       kind,
       roleBadge,
       stageLabel,
@@ -267,6 +273,8 @@ export class RoomOrchestrator {
         prompt,
         cwd: room.worktreePath || room.workspaceDir || process.cwd(),
         accessMode,
+        phaseHint,
+        effortOverride: room.executionEffort,
         attachments,
         timeoutMs,
         signal,
@@ -415,6 +423,7 @@ export class RoomOrchestrator {
     if (!room) return;
     const workspaceMemories = this.db.listMemories(room.workspaceDir || '__global__');
     const roomAttachments = this.collectRoomAttachments(room.id);
+    const workspaceSnapshot = await buildWorkspaceSnapshot(room.worktreePath || room.workspaceDir);
 
     try {
       this.postSystemMessage(
@@ -422,11 +431,13 @@ export class RoomOrchestrator {
         userFeedback
           ? `收到你的调整意见，已召集 ${members.map((m) => m.name).join('、')} 按只读模式重新商量角色分工…`
           : `任务已发布！正在召集 **${members.map((m) => m.name).join('、')}**（共 ${members.length} 位成员${
-              workspaceMemories.length > 0 ? `，已注入 ${Math.min(8, workspaceMemories.length)} 条工作区长期记忆` : ''
-            }${roomAttachments.length > 0 ? `，附带 ${roomAttachments.length} 个参考文件/路径` : ''}）查看各自能力画像并商量分工方案（只读安全模式）…`,
+              workspaceSnapshot ? '，已注入真实项目结构速览' : ''
+            }${
+              workspaceMemories.length > 0 ? `，附 ${Math.min(8, workspaceMemories.length)} 条工作区长期记忆` : ''
+            }${roomAttachments.length > 0 ? `，附 ${roomAttachments.length} 个参考文件/路径` : ''}）自荐并互评收敛分工方案（只读安全模式）…`,
       );
 
-      // 第 1 轮：并行唤起全体成员同时自荐分工（大幅缩短群内等待时间，首字并行吐出！）
+      // 第 1 轮：并行唤起全体成员结合项目目录与能力画像自荐分工
       const proposals: Array<{ senderName: string; agentId: string; durationMs: number; content: string }> = [];
       await Promise.all(
         members.map(async (member) => {
@@ -441,12 +452,14 @@ export class RoomOrchestrator {
               userFeedback,
               memories: workspaceMemories,
               attachments: roomAttachments,
+              workspaceSnapshot,
             });
             const res = await this.invokeAgentToChat({
               room: room!,
               agent: member,
               prompt,
               accessMode: 'read_only',
+              phaseHint: 'negotiate',
               kind: 'proposal',
               roleBadge: '协商自荐中',
               stageLabel: '围炉协商 · 分析需求与自荐分工',
@@ -478,7 +491,7 @@ export class RoomOrchestrator {
         throw new Error('本轮协商中所有成员均未返回有效建议，请检查各 CLI 连通性后重试');
       }
 
-      // 第 2 轮：优先尊重用户指定的 facilitatorId（若其首轮响应正常），否则选最快响应的可用成员
+      // 优先尊重用户指定的 facilitatorId（若其首轮响应正常），否则选最快响应的可用成员
       const preferredFacilitator = room.facilitatorId
         ? members.find((m) => m.id === room!.facilitatorId && proposals.some((p) => p.agentId === m.id))
         : undefined;
@@ -489,9 +502,50 @@ export class RoomOrchestrator {
         members.find((m) => m.id === room!.facilitatorId) ??
         members[0];
 
+      // 第 1.5 轮（真互评收敛）：当至少有 2 位成员给出提案时，请另一位核心成员对各方自荐做快速交叉校准
+      let critiqueNote: { senderName: string; content: string } | undefined;
+      const criticCandidate =
+        proposals.length >= 2
+          ? members.find((m) => m.id !== facilitator.id && proposals.some((p) => p.agentId === m.id))
+          : undefined;
+
+      if (criticCandidate && !signal.aborted) {
+        try {
+          const critiquePrompt = buildNegotiationCritiquePrompt({
+            room,
+            critic: criticCandidate,
+            facilitator,
+            members,
+            proposals,
+            userFeedback,
+          });
+          const critiqueRes = await this.invokeAgentToChat({
+            room,
+            agent: criticCandidate,
+            prompt: critiquePrompt,
+            accessMode: 'read_only',
+            phaseHint: 'negotiate',
+            kind: 'proposal',
+            roleBadge: '交叉互评',
+            stageLabel: '围炉互评 · 校准职责重叠与协作顺序',
+            signal,
+            timeoutMs: 60_000,
+          });
+          if (critiqueRes.content.trim()) {
+            critiqueNote = {
+              senderName: criticCandidate.name,
+              content: critiqueRes.content.trim(),
+            };
+          }
+        } catch (err) {
+          if (signal.aborted) throw err;
+          // 互评超时或失败时降级继续由整理员汇总，不阻塞主流程
+        }
+      }
+
       this.postSystemMessage(
         room,
-        `第一轮讨论完成！正在由 **${facilitator.name}** 汇总各方意见，生成结构化《角色与流程草案》待你拍板…`,
+        `群内互评校准完成！正在由 **${facilitator.name}** 汇总生成结构化《角色与流程草案》待你拍板…`,
       );
 
       let rawPlanOutput = '';
@@ -501,14 +555,17 @@ export class RoomOrchestrator {
           facilitator,
           members,
           proposals,
+          critiqueNote,
           userFeedback,
           previousPlan: room.plan,
+          workspaceSnapshot,
         });
         const planRes = await this.invokeAgentToChat({
           room,
           agent: facilitator,
           prompt: planPrompt,
           accessMode: 'read_only',
+          phaseHint: 'negotiate',
           kind: 'text',
           roleBadge: '议程整理',
           stageLabel: '议程汇总 · 生成结构化《角色与流程草案》',
@@ -645,17 +702,36 @@ export class RoomOrchestrator {
         if (reviewer.id !== assignee.id) reviewerId = reviewer.id;
       }
       const prev = prevStepById.get(s.id);
+      const order = idx + 1;
+      const safeDeps = Array.isArray(s.dependsOnOrders)
+        ? s.dependsOnOrders
+            .map((n) => Number(n))
+            .filter((n) => Number.isInteger(n) && n >= 1 && n < order)
+        : undefined;
+      const stepWriteAccess: WorkflowStep['writeAccess'] =
+        s.writeAccess === 'read_only'
+          ? 'read_only'
+          : s.writeAccess === 'workspace_write'
+            ? 'workspace_write'
+            : undefined;
+      if (stepWriteAccess === 'workspace_write' && !assignee.capabilities.canEditFiles) {
+        throw new Error(`第 ${order} 步负责人「${assignee.name}」不支持文件修改权限`);
+      }
       // 防止客户端伪造未执行步骤为 done：只有服务端原计划里已经 done 的步骤才保留 done
       const safeStatus = prev?.status === 'done' ? 'done' : 'pending';
       return {
         id: s.id || `step_${nanoid(6)}`,
-        order: idx + 1,
-        title: String(s.title || `执行环节 ${idx + 1}`).trim(),
+        order,
+        title: String(s.title || `执行环节 ${order}`).trim(),
         description: String(s.description || room.objective).trim(),
         assigneeAgentId: assignee.id,
         reviewerAgentId: reviewerId,
+        writeAccess: stepWriteAccess,
+        dependsOnOrders: safeDeps,
         expectedDeliverable: String(s.expectedDeliverable || '阶段性交付成果').trim(),
         status: safeStatus as 'pending' | 'done',
+        reviewVerdict: safeStatus === 'done' ? prev?.reviewVerdict : undefined,
+        reworkCount: safeStatus === 'done' ? prev?.reworkCount : 0,
         startedAt: safeStatus === 'done' ? prev?.startedAt : undefined,
         finishedAt: safeStatus === 'done' ? prev?.finishedAt : undefined,
         artifactId: safeStatus === 'done' ? prev?.artifactId : undefined,
@@ -666,6 +742,7 @@ export class RoomOrchestrator {
       version: candidate.version,
       summary: String(candidate.summary || '').trim() || `协作方案 v${candidate.version}`,
       rationale: String(candidate.rationale || '').trim(),
+      consensusNotes: candidate.consensusNotes ? String(candidate.consensusNotes).trim() : undefined,
       roles: sanitizedRoles,
       steps: sanitizedSteps,
       approved: false,
@@ -954,104 +1031,141 @@ export class RoomOrchestrator {
     if (!room || !room.plan) return;
 
     try {
-      const steps = [...room.plan.steps];
+      const steps: WorkflowStep[] = [...room.plan.steps];
+      const MAX_AUTO_REWORK = 1;
 
-      for (let i = 0; i < steps.length; i += 1) {
+      /** 判断某步骤有效的写权限模式（优先步骤级细粒度权限，其次角色级权限） */
+      const resolveStepAccessMode = (step: WorkflowStep): 'read_only' | 'workspace_write' => {
+        if (step.writeAccess === 'read_only') return 'read_only';
+        const assignee = this.db.getAgent(step.assigneeAgentId);
+        const role = room!.plan!.roles.find((r) => r.agentId === step.assigneeAgentId);
+        const requestedWrite =
+          step.writeAccess === 'workspace_write' || role?.writeAccess === 'workspace_write';
+        return requestedWrite &&
+          assignee?.capabilities.canEditFiles &&
+          (room!.worktreePath || room!.workspaceDir)
+          ? 'workspace_write'
+          : 'read_only';
+      };
+
+      /** 执行单个步骤（含真实 Git Diff 审查与最多 1 次自动返工闭环） */
+      const executeStepAtIndex = async (i: number) => {
         const step = steps[i];
-        if (step.status === 'done' || step.status === 'skipped') continue;
         if (signal.aborted) throw new Error('执行已暂停');
 
         const assignee = this.db.getAgent(step.assigneeAgentId);
         if (!assignee) {
           steps[i] = { ...step, status: 'failed' };
-          room = this.updateRoomStatus(room, {
+          room = this.updateRoomStatus(room!, {
             currentStepIndex: i,
-            plan: { ...room.plan!, steps },
+            plan: { ...room!.plan!, steps },
           });
           throw new Error(`第 ${step.order} 步负责人已不存在，已暂停执行，请调整成员或重新分工`);
         }
 
-        const role = room.plan!.roles.find((r) => r.agentId === assignee.id);
-        steps[i] = { ...step, status: 'running', startedAt: new Date().toISOString() };
-        room = this.updateRoomStatus(room, {
-          currentStepIndex: i,
-          plan: { ...room.plan!, steps },
-        });
-        if (!room) return;
+        const role = room!.plan!.roles.find((r) => r.agentId === assignee.id);
+        const accessMode = resolveStepAccessMode(step);
 
         this.postSystemMessage(
-          room,
-          `**第 ${step.order}/${steps.length} 步「${step.title}」启动** — 交由 **${assignee.name}**（${role?.roleTitle ?? '执行成员'}）负责，预期产出：${step.expectedDeliverable}`,
+          room!,
+          `**第 ${step.order}/${steps.length} 步「${step.title}」启动** — 交由 **${assignee.name}**（${role?.roleTitle ?? '执行成员'}，${accessMode === 'workspace_write' ? '可写工作区' : '只读'}）负责，预期产出：${step.expectedDeliverable}`,
           'step_start',
           { stepId: step.id, order: step.order, assigneeAgentId: assignee.id },
         );
 
-        const priorArtifacts = this.db.listArtifacts(room.id);
-        const recentUserNotes = this.db
-          .listMessages(room.id)
-          .filter((m) => m.senderType === 'user')
-          .slice(-5);
-        const workspaceMemories = this.db.listMemories(room.workspaceDir || '__global__');
-        const roomAttachments = this.collectRoomAttachments(room.id);
+        let reworkCount = step.reworkCount ?? 0;
+        let reworkFeedback: { reviewerName: string; reviewContent: string; mustFix?: string[] } | undefined;
+        let latestArtifact: ArtifactItem | undefined;
 
-        const execPrompt = buildStepExecutionPrompt({
-          room,
-          agent: assignee,
-          role,
-          step: steps[i],
-          plan: room.plan!,
-          priorArtifacts,
-          recentUserNotes,
-          memories: workspaceMemories,
-          attachments: roomAttachments,
-        });
+        // 支持首次交付 + 被审查员打回 request_changes 后的自动返工闭环
+        // eslint-disable-next-line no-constant-condition
+        while (true) {
+          if (signal.aborted) throw new Error('执行已暂停');
+          const currentRoom = this.db.getRoom(roomId);
+          if (!currentRoom) return;
+          room = currentRoom;
 
-        const accessMode =
-          role?.writeAccess === 'workspace_write' &&
-          assignee.capabilities.canEditFiles &&
-          (room.worktreePath || room.workspaceDir)
-            ? 'workspace_write'
-            : 'read_only';
+          const priorArtifacts = this.db.listArtifacts(room.id);
+          const recentUserNotes = this.db
+            .listMessages(room.id)
+            .filter((m) => m.senderType === 'user')
+            .slice(-5);
+          const workspaceMemories = this.db.listMemories(room.workspaceDir || '__global__');
+          const roomAttachments = this.collectRoomAttachments(room.id);
 
-        const result = await this.invokeAgentToChat({
-          room,
-          agent: assignee,
-          prompt: execPrompt,
-          accessMode,
-          kind: 'step_output',
-          roleBadge: role?.roleTitle ?? '执行成员',
-          stageLabel: `步骤 ${step.order}/${steps.length} · ${step.title}`,
-          signal,
-          attachments: roomAttachments,
-        });
+          const execPrompt = buildStepExecutionPrompt({
+            room,
+            agent: assignee,
+            role,
+            step: steps[i],
+            plan: room.plan!,
+            priorArtifacts,
+            recentUserNotes,
+            memories: workspaceMemories,
+            attachments: roomAttachments,
+            reworkFeedback,
+          });
 
-        if (!this.db.getRoom(room.id)) return;
+          const stagePrefix = reworkFeedback
+            ? `返工修复 (${reworkCount}/${MAX_AUTO_REWORK}) · 步骤 ${step.order}/${steps.length}`
+            : `步骤 ${step.order}/${steps.length} · ${step.title}`;
 
-        const artifact: ArtifactItem = {
-          id: `art_${nanoid(8)}`,
-          roomId: room.id,
-          stepId: step.id,
-          authorAgentId: assignee.id,
-          authorName: assignee.name,
-          title: `步骤 ${step.order}：${step.title}`,
-          kind: 'markdown',
-          content: result.content,
-          createdAt: new Date().toISOString(),
-        };
-        this.db.saveArtifact(artifact);
-        this.hub.broadcast({ type: 'artifact:created', artifact });
+          const result = await this.invokeAgentToChat({
+            room,
+            agent: assignee,
+            prompt: execPrompt,
+            accessMode,
+            phaseHint: 'execute',
+            kind: 'step_output',
+            roleBadge: reworkFeedback ? `${role?.roleTitle ?? '执行成员'} · 返工修复` : role?.roleTitle ?? '执行成员',
+            stageLabel: stagePrefix,
+            signal,
+            attachments: roomAttachments,
+          });
 
-        // 若本环节配置了审查员，自动拉起只读交叉审查；审查员缺失或异常时明确暂停等待人类决策
-        if (step.reviewerAgentId && step.reviewerAgentId !== assignee.id && !signal.aborted) {
+          if (!this.db.getRoom(room.id)) return;
+
+          latestArtifact = {
+            id: `art_${nanoid(8)}`,
+            roomId: room.id,
+            stepId: step.id,
+            authorAgentId: assignee.id,
+            authorName: assignee.name,
+            title: reworkFeedback
+              ? `步骤 ${step.order}（返工 v${reworkCount + 1}）：${step.title}`
+              : `步骤 ${step.order}：${step.title}`,
+            kind: 'markdown',
+            content: result.content,
+            createdAt: new Date().toISOString(),
+          };
+          this.db.saveArtifact(latestArtifact);
+          this.hub.broadcast({ type: 'artifact:created', artifact: latestArtifact });
+
+          // 若未配置独立交叉审查员，直接通过本步骤
+          if (!step.reviewerAgentId || step.reviewerAgentId === assignee.id || signal.aborted) {
+            steps[i] = {
+              ...steps[i],
+              status: 'done',
+              reworkCount,
+              finishedAt: new Date().toISOString(),
+              artifactId: latestArtifact.id,
+            };
+            break;
+          }
+
           const reviewer = this.db.getAgent(step.reviewerAgentId);
           if (!reviewer) {
             throw new Error(`第 ${step.order} 步指定的审查员已不存在，已暂停等待你确认是否跳过审查或更换审查员`);
           }
           const reviewerRole = room.plan!.roles.find((r) => r.agentId === reviewer.id);
+          // 自动抓取真实工作区 Git Diff 注入给审查员交叉核验
+          const gitDiffSummary = await captureWorkspaceDiffForReview(room).catch(() => '');
+
           this.postSystemMessage(
             room,
-            `@${reviewer.slug} 请以只读模式审查 **${assignee.name}** 刚提交的第 ${step.order} 步成果。`,
+            `@${reviewer.slug} 请以只读模式结合工作区真实 Diff 审查 **${assignee.name}** 刚提交的第 ${step.order} 步成果。`,
           );
+
           const reviewPrompt = buildStepReviewPrompt({
             room,
             reviewer,
@@ -1059,44 +1173,155 @@ export class RoomOrchestrator {
             step: steps[i],
             assigneeName: assignee.name,
             deliverableContent: result.content,
+            gitDiffSummary,
           });
           const reviewRes = await this.invokeAgentToChat({
             room,
             agent: reviewer,
             prompt: reviewPrompt,
             accessMode: 'read_only',
+            phaseHint: 'review',
             kind: 'text',
             roleBadge: reviewerRole?.roleTitle ?? '质量审查',
             stageLabel: `质量审查 · 复核步骤 ${step.order}/${steps.length}`,
             signal,
           });
           if (!this.db.getRoom(room.id)) return;
+
           const reviewArt: ArtifactItem = {
             id: `art_${nanoid(8)}`,
             roomId: room.id,
             stepId: step.id,
             authorAgentId: reviewer.id,
             authorName: reviewer.name,
-            title: `审查报告 · 步骤 ${step.order}`,
+            title: reworkFeedback
+              ? `复审报告 · 步骤 ${step.order}（第 ${reworkCount} 次返工后）`
+              : `审查报告 · 步骤 ${step.order}`,
             kind: 'report',
             content: reviewRes.content,
             createdAt: new Date().toISOString(),
           };
           this.db.saveArtifact(reviewArt);
           this.hub.broadcast({ type: 'artifact:created', artifact: reviewArt });
+
+          const decision = parseReviewDecision(reviewRes.content);
+          if (decision.verdict === 'pass') {
+            steps[i] = {
+              ...steps[i],
+              status: 'done',
+              reviewVerdict: 'pass',
+              reworkCount,
+              finishedAt: new Date().toISOString(),
+              artifactId: latestArtifact.id,
+            };
+            break;
+          }
+
+          if (decision.verdict === 'request_changes' && reworkCount < MAX_AUTO_REWORK) {
+            reworkCount += 1;
+            steps[i] = { ...steps[i], reworkCount, reviewVerdict: 'request_changes' };
+            reworkFeedback = {
+              reviewerName: reviewer.name,
+              reviewContent: reviewRes.content,
+              mustFix: decision.mustFix,
+            };
+            this.postSystemMessage(
+              room,
+              `🔄 **${reviewer.name}** 审查结论为「需修改完善」，已自动交回 **${assignee.name}** 按审查意见执行第 ${reworkCount}/${MAX_AUTO_REWORK} 次返工修复…`,
+              'status',
+            );
+            continue;
+          }
+
+          // 达到自动返工上限或被标记为 blocked：停止流水线并交由人类决策
+          steps[i] = {
+            ...steps[i],
+            status: 'failed',
+            reviewVerdict: decision.verdict,
+            reworkCount,
+            artifactId: latestArtifact.id,
+          };
+          room = this.updateRoomStatus(room, {
+            currentStepIndex: i,
+            plan: { ...room.plan!, steps },
+          });
+          throw new Error(
+            decision.verdict === 'blocked'
+              ? `第 ${step.order} 步被审查员 ${reviewer.name} 标记为阻塞（blocked），已暂停等待你拍板处理`
+              : `第 ${step.order} 步经自动返工后仍需修改，已暂停等待你进一步指示`,
+          );
         }
 
-        steps[i] = {
-          ...steps[i],
-          status: 'done',
-          finishedAt: new Date().toISOString(),
-          artifactId: artifact.id,
-        };
-        room = this.updateRoomStatus(room, {
+        room = this.updateRoomStatus(room!, {
           currentStepIndex: i,
-          plan: { ...room.plan!, steps },
+          plan: { ...room!.plan!, steps },
+        });
+      };
+
+      // 按批次（Wave）推进：无依赖冲突的连续只读步骤自动并行加速，涉及写工作区的步骤严格独占串行
+      while (true) {
+        if (signal.aborted) throw new Error('执行已暂停');
+        const firstPendingIdx = steps.findIndex((s) => s.status !== 'done' && s.status !== 'skipped');
+        if (firstPendingIdx === -1) break;
+
+        const doneOrders = new Set(
+          steps.filter((s) => s.status === 'done' || s.status === 'skipped').map((s) => s.order),
+        );
+        const isDepsSatisfied = (s: WorkflowStep, idx: number): boolean => {
+          if (Array.isArray(s.dependsOnOrders)) {
+            return s.dependsOnOrders.every((ord) => doneOrders.has(ord));
+          }
+          // 未显式声明 dependsOnOrders 时保持与原流水线一致的严格前后序语义
+          return idx === firstPendingIdx;
+        };
+
+        const firstStep = steps[firstPendingIdx];
+        const waveIndices: number[] = [firstPendingIdx];
+
+        if (resolveStepAccessMode(firstStep) === 'read_only') {
+          const usedAgents = new Set<string>([firstStep.assigneeAgentId]);
+          for (let j = firstPendingIdx + 1; j < steps.length; j += 1) {
+            const cand = steps[j];
+            if (cand.status === 'done' || cand.status === 'skipped') continue;
+            // 一旦遇到写步骤则停止向后合并，保证写操作前后序隔离
+            if (resolveStepAccessMode(cand) !== 'read_only') break;
+            // 仅当步骤显式声明了空的或已完成的前置依赖，且不与同批成员撞车时并行启动
+            if (
+              Array.isArray(cand.dependsOnOrders) &&
+              isDepsSatisfied(cand, j) &&
+              !usedAgents.has(cand.assigneeAgentId)
+            ) {
+              waveIndices.push(j);
+              usedAgents.add(cand.assigneeAgentId);
+            } else {
+              break;
+            }
+          }
+        }
+
+        const nowIso = new Date().toISOString();
+        for (const idx of waveIndices) {
+          steps[idx] = { ...steps[idx], status: 'running', startedAt: nowIso };
+        }
+        room = this.updateRoomStatus(room!, {
+          currentStepIndex: waveIndices[0],
+          plan: { ...room!.plan!, steps },
         });
         if (!room) return;
+
+        if (waveIndices.length > 1) {
+          this.postSystemMessage(
+            room,
+            `⚡ 检测到 ${waveIndices.length} 个互不依赖的只读环节（${waveIndices
+              .map((idx) => `第 ${steps[idx].order} 步「${steps[idx].title}」`)
+              .join('、')}），已并行唤醒同步推进！`,
+          );
+          await Promise.all(waveIndices.map((idx) => executeStepAtIndex(idx)));
+        } else {
+          await executeStepAtIndex(waveIndices[0]);
+        }
+
+        if (!this.db.getRoom(roomId)) return;
       }
 
       // 终态护栏：必须全部步骤为 done/skipped 才允许标记为 completed
@@ -1265,6 +1490,7 @@ export class RoomOrchestrator {
               agent: target,
               prompt,
               accessMode,
+              phaseHint: 'chat',
               kind: 'text',
               roleBadge: role?.roleTitle,
               stageLabel: `定向回复 · 响应 @${target.slug} 提问`,

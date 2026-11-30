@@ -115,29 +115,81 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
     await fs.writeFile(tempPromptFile, prompt, 'utf8');
   }
 
-  const modeArgs = accessMode === 'read_only' ? agent.readOnlyArgs : agent.writeArgs;
+  const cmdName = path.basename(agent.command).toLowerCase();
+  const baseModeArgs = [...(accessMode === 'read_only' ? agent.readOnlyArgs ?? [] : agent.writeArgs ?? [])];
+
+  // 计算本次调用的目标推理强度：协商期优先低延迟，执行/审查期尊重任务群与成员的高推理设置
+  const resolvedEffort = (() => {
+    if (options.phaseHint === 'negotiate') return 'low';
+    if (options.effortOverride && options.effortOverride !== 'auto') return options.effortOverride;
+    if (agent.preferredEffort && agent.preferredEffort !== 'auto') return agent.preferredEffort;
+    return undefined;
+  })();
+
+  // 若旧库中的 Codex readOnlyArgs 硬编码了 model_reasoning_effort="low"，在正式审查/高推理阶段自动替换
+  const filteredModeArgs: string[] = [];
+  for (let i = 0; i < baseModeArgs.length; i += 1) {
+    if (
+      cmdName.includes('codex') &&
+      resolvedEffort &&
+      resolvedEffort !== 'low' &&
+      baseModeArgs[i] === '-c' &&
+      typeof baseModeArgs[i + 1] === 'string' &&
+      baseModeArgs[i + 1].includes('model_reasoning_effort=')
+    ) {
+      i += 1;
+      continue;
+    }
+    filteredModeArgs.push(baseModeArgs[i]);
+  }
+
+  const extraRuntimeArgs: string[] = [];
+  const modelId = agent.defaultModel?.trim();
+  if (modelId && !agent.args.includes('-m') && !agent.args.includes('--model')) {
+    if (cmdName.includes('codex')) {
+      extraRuntimeArgs.push('-m', modelId);
+    } else if (cmdName.includes('muse') || cmdName.includes('claude') || cmdName.includes('gemini')) {
+      extraRuntimeArgs.push('--model', modelId);
+    }
+  }
+  if (resolvedEffort) {
+    if (cmdName.includes('codex')) {
+      extraRuntimeArgs.push('-c', `model_reasoning_effort="${resolvedEffort}"`);
+    } else if (cmdName.includes('muse') && !filteredModeArgs.includes('--reasoning-effort')) {
+      extraRuntimeArgs.push('--reasoning-effort', resolvedEffort);
+    }
+  }
+
   // 为原生支持图片参数的 CLI（如 Codex -i、Muse --image）自动附加照片路径
   const imageFiles = (options.attachments ?? [])
     .filter((a) => a.kind === 'image' && a.storedPath)
     .map((a) => a.storedPath);
   const extraImageArgs: string[] = [];
   if (imageFiles.length > 0) {
-    const cmdName = path.basename(agent.command).toLowerCase();
     if (cmdName.includes('codex')) {
       for (const img of imageFiles) extraImageArgs.push('-i', img);
     } else if (cmdName.includes('muse')) {
       for (const img of imageFiles) extraImageArgs.push('--image', img);
     }
   }
-  const combinedModeArgs = [...(modeArgs ?? []), ...extraImageArgs];
-  const args = buildCliArgs(agent.args, { prompt, cwd, promptFile: tempPromptFile }, combinedModeArgs);
+
+  // Codex 防 ARG_MAX 升级：即便旧配置仍为 promptMode='arg' + '{{prompt}}'，也自动无感切为 '-' + stdin 管道传参
+  let effectivePromptMode = agent.promptMode;
+  let templateArgs = agent.args;
+  if (cmdName.includes('codex') && effectivePromptMode === 'arg' && templateArgs.includes('{{prompt}}')) {
+    templateArgs = templateArgs.map((a) => (a === '{{prompt}}' ? '-' : a));
+    effectivePromptMode = 'stdin';
+  }
+
+  const combinedModeArgs = [...filteredModeArgs, ...extraRuntimeArgs, ...extraImageArgs];
+  const args = buildCliArgs(templateArgs, { prompt, cwd, promptFile: tempPromptFile }, combinedModeArgs);
 
   try {
     return await new Promise<DriverRunResult>((resolve, reject) => {
       const child = spawn(agent.command, args, {
         cwd: cwd && cwd !== '/' ? cwd : os.homedir(),
         env: buildAugmentedEnv(agent.env),
-        stdio: [agent.promptMode === 'stdin' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        stdio: [effectivePromptMode === 'stdin' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
       });
 
@@ -316,7 +368,7 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
       });
 
       // stdin 模式写入提示词后关闭输入流；其余模式已在 spawn 中使用 ignore 避免 CLI 误判管道输入
-      if (agent.promptMode === 'stdin' && child.stdin) {
+      if (effectivePromptMode === 'stdin' && child.stdin) {
         child.stdin.write(prompt, 'utf8');
         child.stdin.end();
       }

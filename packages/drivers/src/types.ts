@@ -1,4 +1,6 @@
-import type { AgentConfig, AttachmentItem } from '@am/shared';
+import type { AgentConfig, AttachmentItem, ReasoningEffort } from '@am/shared';
+
+export type DriverPhaseHint = 'negotiate' | 'execute' | 'review' | 'chat';
 
 /** 单次调用本地 CLI / ACP 成员的运行参数 */
 export interface DriverRunOptions {
@@ -7,9 +9,13 @@ export interface DriverRunOptions {
   cwd: string;
   /** 本次运行的文件写权限模式：协商/审查固定 read_only，执行期按方案授予 */
   accessMode: 'read_only' | 'workspace_write';
+  /** 当前所处协作阶段提示（用于协商期降延迟、执行/审查期拉升推理深度） */
+  phaseHint?: DriverPhaseHint;
+  /** 任务群或单步指定的推理强度覆盖 */
+  effortOverride?: ReasoningEffort;
   /** 附带给本次调用的文件/照片/表格/文件夹（CLI 会自动注入图片参数，ACP 会以多模态块发送） */
   attachments?: AttachmentItem[];
-  /** 单次调用超时时间（毫秒），默认 5 分钟 */
+  /** 单次调用超时时间（毫秒），默认 15 分钟 */
   timeoutMs?: number;
   /** 外部中止信号（用户点暂停/停止时立刻终止子进程） */
   signal?: AbortSignal;

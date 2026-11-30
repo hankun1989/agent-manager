@@ -19,8 +19,6 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Columns2,
   Copy,
   FileText,
@@ -48,19 +46,29 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { api, subscribeEvents } from './api';
+import { api, subscribeEvents, syncEventCursor } from './api';
 import { processDataTransfer, processFileList } from './attachments';
 import { AgentAvatar } from './components/AgentAvatar';
-import { AgentRegistryModal } from './components/AgentRegistryModal';
 import { AttachmentList } from './components/AttachmentList';
-import { CreateRoomModal } from './components/CreateRoomModal';
-import { MemoryModal } from './components/MemoryModal';
-import { PlanApprovalCard } from './components/PlanApprovalCard';
-import { RoutinesModal } from './components/RoutinesModal';
+import { ChatMessageItem, formatElapsed } from './components/ChatMessageItem';
 import { UsageSummaryCard } from './components/UsageSummaryCard';
+
+// 按需懒加载四个管理弹窗，显著压缩首屏 JS 体积
+const AgentRegistryModal = lazy(() =>
+  import('./components/AgentRegistryModal').then((m) => ({ default: m.AgentRegistryModal })),
+);
+const CreateRoomModal = lazy(() =>
+  import('./components/CreateRoomModal').then((m) => ({ default: m.CreateRoomModal })),
+);
+const MemoryModal = lazy(() =>
+  import('./components/MemoryModal').then((m) => ({ default: m.MemoryModal })),
+);
+const RoutinesModal = lazy(() =>
+  import('./components/RoutinesModal').then((m) => ({ default: m.RoutinesModal })),
+);
 
 const STATUS_META: Record<RoomStatus, { label: string; dot: string; badge: string }> = {
   briefing: { label: '筹备中', dot: 'bg-[#A69282]', badge: 'bg-[#EFE6D9] text-[#6E5B4D]' },
@@ -125,27 +133,6 @@ function readStoredNum(key: string, fallback: number, min: number, max: number):
   return fallback;
 }
 
-function formatElapsed(startedIso?: string, nowMs = Date.now()): string {
-  if (!startedIso) return '0s';
-  const sec = Math.max(0, Math.floor((nowMs - new Date(startedIso).getTime()) / 1000));
-  if (sec < 60) return `${sec}s`;
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${m}m${String(s).padStart(2, '0')}s`;
-}
-
-function extractLatestThoughtLine(thinking?: string): string {
-  if (!thinking) return '';
-  const lines = thinking
-    .split('\n')
-    .map((l) => l.replace(/[*`#>]+/g, '').trim())
-    .filter(Boolean);
-  const last = lines[lines.length - 1] ?? '';
-  if (!last) return '';
-  const cleaned = last.replace(/\/bin\/(?:z?sh|bash)\s+-l?c\s+['"]?(.*?)['"]?$/, '$1').trim();
-  return cleaned.length > 76 ? `${cleaned.slice(0, 74)}…` : cleaned;
-}
-
 export function App() {
   const [agents, setAgents] = useState<AgentConfig[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
@@ -181,7 +168,6 @@ export function App() {
   const [showRoutines, setShowRoutines] = useState(false);
   const [rightTab, setRightTab] = useState<'workflow' | 'artifacts' | 'git' | 'usage'>('workflow');
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactItem | null>(null);
-  const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
 
   const [inputText, setInputText] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<AttachmentItem[]>([]);
@@ -256,6 +242,7 @@ export function App() {
 
   const loadRoomDetail = useCallback(async (roomId: string) => {
     const detail = await api.getRoomDetail(roomId);
+    syncEventCursor(detail.latestSeq);
     // 防止快切房间时旧房间详情回写覆盖当前房间画面
     if (activeRoomIdRef.current !== roomId) return;
     setMessages(detail.messages);
@@ -603,25 +590,27 @@ export function App() {
     }
   };
 
-  const handleApprovePlan = async (editedPlan: CollaborationPlan) => {
-    if (!activeRoom) return;
+  const handleApprovePlan = useCallback(async (editedPlan: CollaborationPlan) => {
+    const roomId = activeRoomIdRef.current;
+    if (!roomId) return;
     setActionBusy(true);
     try {
-      await api.approveRoom(activeRoom.id, editedPlan);
+      await api.approveRoom(roomId, editedPlan);
     } finally {
       setActionBusy(false);
     }
-  };
+  }, []);
 
-  const handleRenegotiate = async (feedback: string) => {
-    if (!activeRoom) return;
+  const handleRenegotiate = useCallback(async (feedback: string) => {
+    const roomId = activeRoomIdRef.current;
+    if (!roomId) return;
     setActionBusy(true);
     try {
-      await api.sendMessage(activeRoom.id, feedback, true);
+      await api.sendMessage(roomId, feedback, true);
     } finally {
       setActionBusy(false);
     }
-  };
+  }, []);
 
   const handleMergeWorktree = async () => {
     if (!activeRoom) return;
@@ -1250,198 +1239,34 @@ export function App() {
             >
               <div className="mx-auto max-w-4xl space-y-4">
                 {messages.map((msg) => {
-                  if (msg.kind === 'plan_card' && msg.metadata?.plan) {
-                    const cardPlan = msg.metadata.plan as CollaborationPlan;
-                    const isLatestPending =
-                      activeRoom.status === 'pending_approval' &&
-                      activeRoom.plan?.version === cardPlan.version;
-                    return (
-                      <PlanApprovalCard
-                        key={msg.id}
-                        plan={isLatestPending && activeRoom.plan ? activeRoom.plan : cardPlan}
-                        members={activeMembers}
-                        isLatestPending={isLatestPending}
-                        busy={actionBusy}
-                        onApprove={handleApprovePlan}
-                        onRenegotiate={handleRenegotiate}
-                      />
-                    );
-                  }
-
-                  if (msg.kind === 'usage_card' && msg.metadata?.usage) {
-                    return (
-                      <UsageSummaryCard
-                        key={msg.id}
-                        usage={msg.metadata.usage as UsageSummary}
-                        agentById={agentById}
-                        title="任务完结 · 各 CLI 用量统计报告"
-                      />
-                    );
-                  }
-
-                  if (msg.senderType === 'system') {
-                    const isErr = msg.kind === 'error';
-                    const isStepStart = msg.kind === 'step_start';
-                    return (
-                      <div
-                        key={msg.id}
-                        className={`rounded-2xl border px-4 py-2.5 text-xs ${
-                          isErr
-                            ? 'border-[#F3C2C2] bg-[#FFF3F3] text-[#B83B3B]'
-                            : isStepStart
-                              ? 'border-[#BCE2CE] bg-[#EFFAF4] text-[#266B4C]'
-                              : 'border-[#EAE0D3] bg-[#F6F0E6] text-[#665345]'
-                        }`}
-                      >
-                        <div className="am-markdown">
-                          <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
-                        </div>
-                      </div>
-                    );
-                  }
-
-                  if (msg.senderType === 'user') {
-                    const msgAtts = (msg.metadata?.attachments as AttachmentItem[] | undefined) ?? [];
-                    return (
-                      <div key={msg.id} className="flex justify-end">
-                        <div className="max-w-[82%] rounded-3xl rounded-tr-md border border-[#F4C9A8] bg-[#FFF0E3] px-4 py-3 text-sm text-[#3B281B] shadow-[0_2px_10px_rgba(200,110,50,0.08)]">
-                          <div className="mb-1 flex items-center justify-end gap-2 text-[11px] text-[#C05A2B]">
-                            <span className="font-semibold">{msg.senderName}</span>
-                          </div>
-                          {msg.content && (
-                            <div className="am-markdown">
-                              <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
-                            </div>
-                          )}
-                          {msgAtts.length > 0 && <AttachmentList items={msgAtts} />}
-                        </div>
-                      </div>
-                    );
-                  }
-
-                  const agent = agentById.get(msg.senderId);
-                  const isThinkingOpen = Boolean(expandedThinking[msg.id]);
-                  const isErrBubble = msg.kind === 'error';
                   const msgActivity = roomActivities.find((a) => a.messageId === msg.id);
-                  const isMsgStreaming =
-                    !isErrBubble && (Boolean(msg.metadata?.streaming) || Boolean(msgActivity));
-                  const startedIso = String(
-                    msgActivity?.startedAt ?? msg.metadata?.startedAt ?? msg.createdAt,
+                  const isStreaming =
+                    msg.kind !== 'error' && (Boolean(msg.metadata?.streaming) || Boolean(msgActivity));
+                  const cardPlan =
+                    msg.kind === 'plan_card'
+                      ? (msg.metadata?.plan as CollaborationPlan | undefined)
+                      : undefined;
+                  const isLatestPendingPlan = Boolean(
+                    cardPlan &&
+                      activeRoom.status === 'pending_approval' &&
+                      activeRoom.plan?.version === cardPlan.version,
                   );
-                  const elapsedLabel = formatElapsed(startedIso, nowMs);
-                  const finishedDurationMs =
-                    typeof msg.metadata?.durationMs === 'number' ? msg.metadata.durationMs : undefined;
-                  const liveDetail =
-                    msgActivity?.detail ||
-                    extractLatestThoughtLine(msg.thinking) ||
-                    '正在唤醒进程并梳理上下文…';
 
                   return (
-                    <div key={msg.id} className="flex items-start gap-3">
-                      <div
-                        className={`relative shrink-0 rounded-2xl transition ${
-                          isMsgStreaming ? 'ring-2 ring-[#E07A48]/45 animate-pulse' : ''
-                        }`}
-                      >
-                        <AgentAvatar agent={agent} nameFallback={msg.senderName} size="md" />
-                      </div>
-                      <div
-                        className={`min-w-0 flex-1 rounded-3xl rounded-tl-md border px-4 py-3 shadow-[0_2px_10px_rgba(120,85,50,0.05)] transition ${
-                          isErrBubble
-                            ? 'border-[#F3C8C8] bg-[#FFF6F6]'
-                            : isMsgStreaming
-                              ? 'border-[#E07A48]/55 bg-white ring-1 ring-[#F4C9A8]/55'
-                              : 'border-[#EAE0D3] bg-white'
-                        }`}
-                      >
-                        <div className="mb-1.5 flex flex-wrap items-center gap-2">
-                          <span className="text-xs font-bold text-[#2E221B]">{msg.senderName}</span>
-                          {msg.roleBadge && (
-                            <span className="rounded-lg bg-[#FFF0E3] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
-                              {msg.roleBadge}
-                            </span>
-                          )}
-                          {isMsgStreaming ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-[#F0C8A8] bg-[#FFF4EB] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
-                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                              正在工作 · {elapsedLabel}
-                            </span>
-                          ) : finishedDurationMs ? (
-                            <span className="rounded-full bg-[#F4ECE0] px-2 py-0.5 text-[10px] text-[#7A6555]">
-                              耗时 {(finishedDurationMs / 1000).toFixed(1)}s
-                            </span>
-                          ) : null}
-                          <span className="text-[10px] text-[#A28F80]">
-                            {new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              second: '2-digit',
-                            })}
-                          </span>
-                        </div>
-
-                        {(Boolean(msg.thinking) || isMsgStreaming) && (
-                          <div className="mb-2.5 overflow-hidden rounded-xl border border-[#EDE2D3] bg-[#FAF6F0]">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedThinking((prev) => ({
-                                  ...prev,
-                                  [msg.id]: !prev[msg.id],
-                                }))
-                              }
-                              className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] font-medium text-[#7A6555] hover:text-[#2E221B]"
-                            >
-                              {isMsgStreaming ? (
-                                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E07A48]" />
-                              ) : isThinkingOpen ? (
-                                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                              ) : (
-                                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                              )}
-                              <span className="shrink-0">思考与工具执行过程</span>
-                              {!isThinkingOpen && (
-                                <span className="ml-1 truncate font-mono text-[10px] font-normal text-[#8C7767]">
-                                  · {liveDetail}
-                                </span>
-                              )}
-                            </button>
-                            {isMsgStreaming && <div className="am-shimmer-bar h-0.5 w-full" />}
-                            {isThinkingOpen && msg.thinking && (
-                              <pre className="max-h-56 overflow-y-auto border-t border-[#EDE2D3] px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-[#6E5B4D]">
-                                {msg.thinking}
-                              </pre>
-                            )}
-                          </div>
-                        )}
-
-                        {!msg.content && isMsgStreaming ? (
-                          <div className="flex items-center gap-2 text-xs text-[#6E5B4D]">
-                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E07A48]" />
-                            <span className="truncate">{liveDetail}</span>
-                          </div>
-                        ) : (
-                          <>
-                            <div className={`am-markdown ${isErrBubble ? 'text-[#B83B3B]' : ''}`}>
-                              <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
-                            </div>
-                            {isMsgStreaming && Boolean(msg.content.trim()) && (
-                              <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#F2D9C2] bg-[#FFF8F2] px-3 py-1.5 text-[11px] text-[#8C5B38]">
-                                <span className="flex min-w-0 items-center gap-1.5">
-                                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#E07A48]" />
-                                  <span className="truncate">
-                                    <strong>{msg.senderName}</strong> 正在继续执行：{liveDetail}
-                                  </span>
-                                </span>
-                                <span className="shrink-0 font-mono text-[10px] text-[#B86A14]">
-                                  {elapsedLabel}
-                                </span>
-                              </div>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </div>
+                    <ChatMessageItem
+                      key={msg.id}
+                      msg={msg}
+                      agent={agentById.get(msg.senderId)}
+                      agentById={agentById}
+                      activeMembers={activeMembers}
+                      activity={msgActivity}
+                      liveNowMs={isStreaming ? nowMs : undefined}
+                      isLatestPendingPlan={isLatestPendingPlan}
+                      latestRoomPlan={isLatestPendingPlan ? activeRoom.plan : undefined}
+                      actionBusy={actionBusy}
+                      onApprovePlan={handleApprovePlan}
+                      onRenegotiate={handleRenegotiate}
+                    />
                   );
                 })}
                 <div ref={chatBottomRef} />
@@ -2142,40 +1967,42 @@ export function App() {
       </aside>
       )}
 
-      {/* 弹窗组 */}
-      {showRegistry && (
-        <AgentRegistryModal
-          agents={agents}
-          onClose={() => setShowRegistry(false)}
-          onRefresh={refreshAgents}
-        />
-      )}
-      {showCreateRoom && (
-        <CreateRoomModal
-          agents={agents}
-          defaultWorkspaceDir={defaultWorkspaceDir}
-          onClose={() => setShowCreateRoom(false)}
-          onCreate={handleCreateRoom}
-        />
-      )}
-      {showMemories && (
-        <MemoryModal
-          memories={memories}
-          defaultWorkspaceDir={activeRoom?.workspaceDir || defaultWorkspaceDir}
-          onClose={() => setShowMemories(false)}
-          onRefresh={refreshMemories}
-        />
-      )}
-      {showRoutines && (
-        <RoutinesModal
-          routines={routines}
-          agents={agents}
-          defaultWorkspaceDir={activeRoom?.workspaceDir || defaultWorkspaceDir}
-          onClose={() => setShowRoutines(false)}
-          onRefresh={refreshRoutines}
-          onOpenRoom={(roomId) => setActiveRoomId(roomId)}
-        />
-      )}
+      {/* 弹窗组（按需懒加载） */}
+      <Suspense fallback={null}>
+        {showRegistry && (
+          <AgentRegistryModal
+            agents={agents}
+            onClose={() => setShowRegistry(false)}
+            onRefresh={refreshAgents}
+          />
+        )}
+        {showCreateRoom && (
+          <CreateRoomModal
+            agents={agents}
+            defaultWorkspaceDir={defaultWorkspaceDir}
+            onClose={() => setShowCreateRoom(false)}
+            onCreate={handleCreateRoom}
+          />
+        )}
+        {showMemories && (
+          <MemoryModal
+            memories={memories}
+            defaultWorkspaceDir={activeRoom?.workspaceDir || defaultWorkspaceDir}
+            onClose={() => setShowMemories(false)}
+            onRefresh={refreshMemories}
+          />
+        )}
+        {showRoutines && (
+          <RoutinesModal
+            routines={routines}
+            agents={agents}
+            defaultWorkspaceDir={activeRoom?.workspaceDir || defaultWorkspaceDir}
+            onClose={() => setShowRoutines(false)}
+            onRefresh={refreshRoutines}
+            onOpenRoom={(roomId) => setActiveRoomId(roomId)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }
