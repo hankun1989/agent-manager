@@ -6,14 +6,19 @@ import type {
   AgentConfig,
   AgentUsageAggregate,
   ArtifactItem,
+  CacheDiagnosticKind,
   ChatMessage,
   CollaborationPlan,
   MemoryEntry,
+  ReasoningEffort,
   Room,
   RoomCheckpoint,
   RoomStatus,
   RoutineTask,
+  UsageAnalyticsResponse,
+  UsageDailyBucket,
   UsageRecord,
+  UsageRecordDetail,
   UsageSummary,
 } from '@am/shared';
 
@@ -843,6 +848,153 @@ export class AmDatabase {
       .prepare('SELECT * FROM usage_records ORDER BY created_at DESC')
       .all() as Record<string, unknown>[];
     return this.aggregateUsageRows(rows, 'global');
+  }
+
+  /** 更新指定房间的执行阶段推理强度偏好 */
+  updateRoomEffort(roomId: string, effort?: ReasoningEffort): Room | undefined {
+    const existing = this.getRoom(roomId);
+    if (!existing) return undefined;
+    const updated: Room = {
+      ...existing,
+      executionEffort: effort,
+      updatedAt: new Date().toISOString(),
+    };
+    return this.saveRoom(updated);
+  }
+
+  /**
+   * 生成全屏光学用量洞察大盘所需的只读聚合统计、53 周自然日分桶与缓存异常流水诊断
+   */
+  getUsageAnalytics(limitRecords = 1000): UsageAnalyticsResponse {
+    const rows = this.db
+      .prepare(
+        `SELECT u.*, r.title AS room_title
+         FROM usage_records u
+         LEFT JOIN rooms r ON r.id = u.room_id
+         ORDER BY u.created_at ASC, u.rowid ASC`,
+      )
+      .all() as Record<string, unknown>[];
+
+    const globalSummary = this.aggregateUsageRows(rows, 'global');
+    const dailyMap = new Map<string, UsageDailyBucket>();
+    const prevCacheByKey = new Map<string, { cached: number; hitRate: number }>();
+    const detailsAsc: UsageRecordDetail[] = [];
+
+    const nowMs = Date.now();
+    const fiveHoursAgoMs = nowMs - 5 * 3600 * 1000;
+    const earliestBucketDate = new Date(nowMs - 375 * 24 * 3600 * 1000);
+    const earliestKey = `${earliestBucketDate.getFullYear()}-${String(earliestBucketDate.getMonth() + 1).padStart(2, '0')}-${String(earliestBucketDate.getDate()).padStart(2, '0')}`;
+
+    let recent5hTokens = 0;
+    let recent5hCalls = 0;
+    let recent5hDurationMs = 0;
+
+    for (const r of rows) {
+      const id = String(r.id);
+      const roomId = String(r.room_id);
+      const roomTitle = r.room_title ? String(r.room_title) : undefined;
+      const agentId = String(r.agent_id);
+      const agentName = String(r.agent_name);
+      const phase = r.phase as RoomStatus;
+      const durationMs = Math.max(0, Number(r.duration_ms ?? 0));
+      const inputTokens = Math.max(0, Number(r.input_tokens ?? 0));
+      const outputTokens = Math.max(0, Number(r.output_tokens ?? 0));
+      const cachedInputTokens = Math.max(0, Math.min(inputTokens, Number(r.cached_input_tokens ?? 0)));
+      const exact = Boolean(r.exact);
+      const promptChars = Number(r.prompt_chars ?? 0);
+      const outputChars = Number(r.output_chars ?? 0);
+      const createdAt = String(r.created_at);
+      const totalTokens = inputTokens + outputTokens;
+
+      const createdDate = new Date(createdAt);
+      const createdMs = createdDate.getTime();
+      if (Number.isFinite(createdMs) && createdMs >= fiveHoursAgoMs) {
+        recent5hTokens += totalTokens;
+        recent5hCalls += 1;
+        recent5hDurationMs += durationMs;
+      }
+
+      if (Number.isFinite(createdMs)) {
+        const dateKey = `${createdDate.getFullYear()}-${String(createdDate.getMonth() + 1).padStart(2, '0')}-${String(createdDate.getDate()).padStart(2, '0')}`;
+        if (dateKey >= earliestKey) {
+          const curDay = dailyMap.get(dateKey) ?? {
+            date: dateKey,
+            calls: 0,
+            durationMs: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: 0,
+            totalTokens: 0,
+          };
+          curDay.calls += 1;
+          curDay.durationMs += durationMs;
+          curDay.inputTokens += inputTokens;
+          curDay.outputTokens += outputTokens;
+          curDay.cachedInputTokens += cachedInputTokens;
+          curDay.totalTokens += totalTokens;
+          dailyMap.set(dateKey, curDay);
+        }
+      }
+
+      const cacheHitRate =
+        inputTokens > 0 ? Math.round((cachedInputTokens / inputTokens) * 1000) / 10 : 0;
+      const sec = Math.max(0.2, durationMs / 1000);
+      const tokensPerSec =
+        Math.round(((outputTokens > 0 ? outputTokens : totalTokens) / sec) * 10) / 10;
+
+      if (limitRecords > 0) {
+        const streamKey = `${roomId}::${agentId}`;
+        const prev = prevCacheByKey.get(streamKey);
+        let diagnostic: CacheDiagnosticKind = 'ok';
+        if (prev && prev.cached >= 2000 && cachedInputTokens === 0 && inputTokens >= 2000) {
+          diagnostic = 'cache_cleared';
+        } else if (
+          prev &&
+          prev.hitRate >= 60 &&
+          inputTokens >= 3000 &&
+          prev.hitRate - cacheHitRate >= 35
+        ) {
+          diagnostic = 'cache_dropped';
+        } else if (inputTokens >= 8000 && cacheHitRate < 5) {
+          diagnostic = 'cache_missed';
+        }
+        prevCacheByKey.set(streamKey, { cached: cachedInputTokens, hitRate: cacheHitRate });
+
+        detailsAsc.push({
+          id,
+          roomId,
+          roomTitle,
+          agentId,
+          agentName,
+          phase,
+          durationMs,
+          inputTokens,
+          outputTokens,
+          cachedInputTokens,
+          exact,
+          promptChars,
+          outputChars,
+          createdAt,
+          totalTokens,
+          cacheHitRate,
+          tokensPerSec,
+          diagnostic,
+        });
+      }
+    }
+
+    const records =
+      limitRecords > 0 ? detailsAsc.reverse().slice(0, Math.max(1, limitRecords)) : [];
+    const dailyBuckets = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+    return {
+      globalSummary,
+      dailyBuckets,
+      records,
+      recent5hTokens,
+      recent5hCalls,
+      recent5hDurationMs,
+    };
   }
 
   // ==================== Git Checkpoints & Provider Sessions ====================

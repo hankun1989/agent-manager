@@ -418,6 +418,42 @@ export interface UsageSummary {
   byAgent: AgentUsageAggregate[];
 }
 
+/** 单次调用的缓存健康度诊断分类（借鉴 Prism 请求与缓存异常诊断） */
+export type CacheDiagnosticKind = 'ok' | 'cache_cleared' | 'cache_dropped' | 'cache_missed';
+
+/** 带房间标题、吞吐速率与缓存异常诊断的单次调用明细 */
+export interface UsageRecordDetail extends UsageRecord {
+  roomTitle?: string;
+  totalTokens: number;
+  /** 缓存命中率（0 ~ 100） */
+  cacheHitRate: number;
+  /** 估算吞吐速率（tokens / sec） */
+  tokensPerSec: number;
+  diagnostic: CacheDiagnosticKind;
+}
+
+/** 按本地自然日聚合的用量桶（用于 53 周热力图与长期趋势图） */
+export interface UsageDailyBucket {
+  /** 本地日期 YYYY-MM-DD */
+  date: string;
+  calls: number;
+  durationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  totalTokens: number;
+}
+
+/** 全屏用量洞察大盘只读数据包 */
+export interface UsageAnalyticsResponse {
+  globalSummary: UsageSummary;
+  dailyBuckets: UsageDailyBucket[];
+  records: UsageRecordDetail[];
+  recent5hTokens: number;
+  recent5hCalls: number;
+  recent5hDurationMs: number;
+}
+
 /** 房间内正在活跃思考或执行工具的成员实时状态（用于渲染实时工作进度与当前动作反馈） */
 export interface RoomActivityItem {
   key: string;

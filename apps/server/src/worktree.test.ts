@@ -12,6 +12,7 @@ import {
   getCheckpointStepDiff,
   rollbackWorkspaceToCheckpoint,
 } from './checkpoints.js';
+import { AmDatabase } from './db.js';
 import {
   cleanupRoomWorktree,
   createRoomWorktree,
@@ -149,5 +150,110 @@ test('P2 Git Checkpoints：零污染捕获单步快照、精确单步 Diff 与�
     await cleanupRoomCheckpoints(room);
   } finally {
     await fs.rm(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('Prism 光学用量洞察：缓存清零/骤降/未命中异常诊断、53 周自然日分桶与推理档位更新', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'am-analytics-test-'));
+  const db = new AmDatabase(dataDir);
+  try {
+    const now = Date.now();
+    const room = db.saveRoom({
+      id: 'room_prism_1',
+      title: '光学大盘测试群',
+      objective: '验证缓存异常诊断',
+      workspaceDir: '',
+      status: 'executing',
+      memberIds: ['agent_1'],
+      currentStepIndex: 0,
+      createdAt: new Date(now - 60_000).toISOString(),
+      updatedAt: new Date(now - 60_000).toISOString(),
+    });
+
+    const updated = db.updateRoomEffort(room.id, 'xhigh');
+    assert.equal(updated?.executionEffort, 'xhigh');
+
+    // 第 1 笔：大输入零缓存 -> cache_missed
+    db.saveUsageRecord({
+      id: 'u1',
+      roomId: room.id,
+      agentId: 'agent_1',
+      agentName: 'Antigravity',
+      phase: 'negotiating',
+      durationMs: 2000,
+      inputTokens: 10000,
+      cachedInputTokens: 0,
+      outputTokens: 500,
+      exact: true,
+      promptChars: 5000,
+      outputChars: 1200,
+      createdAt: new Date(now - 30_000).toISOString(),
+    });
+
+    // 第 2 笔：正常高缓存命中 -> ok (90%)
+    db.saveUsageRecord({
+      id: 'u2',
+      roomId: room.id,
+      agentId: 'agent_1',
+      agentName: 'Antigravity',
+      phase: 'executing',
+      durationMs: 2000,
+      inputTokens: 10000,
+      cachedInputTokens: 9000,
+      outputTokens: 600,
+      exact: true,
+      promptChars: 5000,
+      outputChars: 1500,
+      createdAt: new Date(now - 20_000).toISOString(),
+    });
+
+    // 第 3 笔：缓存从 90% 骤降至 20% -> cache_dropped
+    db.saveUsageRecord({
+      id: 'u3',
+      roomId: room.id,
+      agentId: 'agent_1',
+      agentName: 'Antigravity',
+      phase: 'executing',
+      durationMs: 2000,
+      inputTokens: 10000,
+      cachedInputTokens: 2000,
+      outputTokens: 400,
+      exact: true,
+      promptChars: 5000,
+      outputChars: 1000,
+      createdAt: new Date(now - 10_000).toISOString(),
+    });
+
+    // 第 4 笔：上轮仍有 2000 缓存，本轮突然清零 -> cache_cleared
+    db.saveUsageRecord({
+      id: 'u4',
+      roomId: room.id,
+      agentId: 'agent_1',
+      agentName: 'Antigravity',
+      phase: 'executing',
+      durationMs: 1000,
+      inputTokens: 5000,
+      cachedInputTokens: 0,
+      outputTokens: 300,
+      exact: true,
+      promptChars: 2000,
+      outputChars: 800,
+      createdAt: new Date(now - 5_000).toISOString(),
+    });
+
+    const analytics = db.getUsageAnalytics();
+    assert.equal(analytics.records.length, 4);
+    assert.equal(analytics.recent5hCalls, 4);
+    assert.ok(analytics.dailyBuckets.length >= 1);
+
+    const byId = new Map(analytics.records.map((r) => [r.id, r]));
+    assert.equal(byId.get('u1')?.diagnostic, 'cache_missed');
+    assert.equal(byId.get('u2')?.diagnostic, 'ok');
+    assert.equal(byId.get('u3')?.diagnostic, 'cache_dropped');
+    assert.equal(byId.get('u4')?.diagnostic, 'cache_cleared');
+    assert.equal(byId.get('u4')?.roomTitle, '光学大盘测试群');
+  } finally {
+    db.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
   }
 });

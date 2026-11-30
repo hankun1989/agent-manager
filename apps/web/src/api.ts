@@ -9,6 +9,7 @@ import type {
   GitChangedFile,
   MemoryEntry,
   PendingPermissionRequest,
+  ReasoningEffort,
   Room,
   RoomActivityItem,
   RoomCheckpoint,
@@ -19,6 +20,7 @@ import type {
   UpsertAgentInput,
   UpsertMemoryInput,
   UpsertRoutineInput,
+  UsageAnalyticsResponse,
   UsageSummary,
 } from '@am/shared';
 
@@ -149,6 +151,13 @@ export const api = {
     }),
   getRoomUsage: (id: string) => request<{ usage: UsageSummary }>(`/api/rooms/${id}/usage`),
   getGlobalUsage: () => request<{ usage: UsageSummary }>('/api/usage/summary'),
+  getUsageAnalytics: (limit = 1200) =>
+    request<UsageAnalyticsResponse>(`/api/usage/analytics?limit=${limit}`),
+  updateRoomEffort: (id: string, executionEffort?: ReasoningEffort) =>
+    request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/effort`, {
+      method: 'PATCH',
+      body: JSON.stringify({ executionEffort: executionEffort ?? null }),
+    }),
   negotiateRoom: (id: string, feedback?: string) =>
     request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/negotiate`, {
       method: 'POST',

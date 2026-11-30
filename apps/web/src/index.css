@@ -148,6 +148,53 @@
   animation: am-shimmer 2.1s linear infinite;
 }
 
+/* 温润客厅风输入舱（仅使用纯 GPU 合成层 opacity 微呼吸提示运行态，零主线程重绘、零冷色违和感） */
+@keyframes am-warm-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.am-prism-composer-wrap {
+  position: relative;
+  border-radius: 1.25rem;
+  border: 1px solid #e4d7c6;
+  background: #ffffff;
+  box-shadow: 0 4px 18px rgba(140, 95, 55, 0.06);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.am-prism-composer-wrap:focus-within {
+  border-color: #e07a48;
+  box-shadow: 0 6px 22px rgba(224, 122, 72, 0.11);
+}
+
+.am-prism-composer-active {
+  border-color: rgba(224, 122, 72, 0.55);
+}
+
+.am-prism-composer-active::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: -1px;
+  border-radius: 1.25rem;
+  border: 1.5px solid #e07a48;
+  will-change: opacity;
+  animation: am-warm-breathe 2.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .am-shimmer-bar,
+  .am-prism-composer-active::after {
+    animation: none;
+  }
+}
+
 /* 分栏拖拽调宽期间禁止误选文字 */
 body.am-resizing {
   user-select: none;

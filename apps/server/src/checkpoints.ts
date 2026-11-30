@@ -51,16 +51,10 @@ export async function captureRoomCheckpoint(
   const tempIndex = path.join(tmpDir, 'index');
 
   try {
-    // 拷贝当前真实 index 到临时索引文件（兼容普通仓库与 Git Worktree）
-    try {
-      const gitIndexRel = (await runGitEnv(effectiveDir, ['rev-parse', '--git-path', 'index'])).trim();
-      const realIndexPath = path.resolve(effectiveDir, gitIndexRel);
-      await fs.copyFile(realIndexPath, tempIndex);
-    } catch {
-      // 若尚无 index 文件，git add -A 会自动初始化临时索引
-    }
-
     const idxEnv = { GIT_INDEX_FILE: tempIndex };
+    // 基于 HEAD 初始化临时索引并强制刷新 stat 缓存（防止同秒同字节修改触发 Git racy-git 漏检）
+    await runGitEnv(effectiveDir, ['read-tree', headSha], idxEnv);
+    await runGitEnv(effectiveDir, ['update-index', '--really-refresh'], idxEnv).catch(() => {});
     await runGitEnv(effectiveDir, ['add', '-A'], idxEnv);
     const treeSha = (await runGitEnv(effectiveDir, ['write-tree'], idxEnv)).trim();
 
@@ -198,9 +192,17 @@ export async function rollbackWorkspaceToCheckpoint(
     }
   }
 
-  // 3. 将目标 Tree 中的所有文件内容完整检出回工作区，并将暂存区重置对齐 HEAD
+  // 3. 通过独立临时索引执行 read-tree + checkout-index -a -f 强制全量写回工作区（绕开同秒 stat 缓存且不污染真实 index）
   if (targetFiles.size > 0) {
-    await runGitEnv(effectiveDir, ['checkout', target.treeSha, '--', '.']);
+    const checkoutTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'am-cp-out-'));
+    const checkoutIdx = path.join(checkoutTmp, 'index');
+    try {
+      const outEnv = { GIT_INDEX_FILE: checkoutIdx };
+      await runGitEnv(effectiveDir, ['read-tree', target.treeSha], outEnv);
+      await runGitEnv(effectiveDir, ['checkout-index', '-a', '-f'], outEnv);
+    } finally {
+      await fs.rm(checkoutTmp, { recursive: true, force: true }).catch(() => {});
+    }
   }
   await runGitEnv(effectiveDir, ['reset', '--mixed', 'HEAD']).catch(() => {});
 

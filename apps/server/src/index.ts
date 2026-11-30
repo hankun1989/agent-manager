@@ -21,6 +21,7 @@ import {
   type CollaborationPlan,
   type CreateRoomInput,
   type MemoryEntry,
+  type ReasoningEffort,
   type Room,
   type RoutineTask,
   type UpsertAgentInput,
@@ -685,6 +686,26 @@ export async function createServer(options?: {
   app.get('/api/usage/summary', async () => ({
     usage: db.getGlobalUsageSummary(),
   }));
+
+  app.get<{ Querystring: { limit?: string } }>('/api/usage/analytics', async (req) => {
+    const parsed = Number.parseInt(req.query.limit ?? '', 10);
+    const limit = Number.isFinite(parsed) && parsed >= 0 ? Math.min(3000, parsed) : 1000;
+    return db.getUsageAnalytics(limit);
+  });
+
+  app.patch<{ Params: { id: string }; Body: { executionEffort?: ReasoningEffort | null } }>(
+    '/api/rooms/:id/effort',
+    async (req, reply) => {
+      const allowed = new Set(['auto', 'low', 'medium', 'high', 'xhigh']);
+      const raw = req.body?.executionEffort;
+      const nextEffort =
+        raw && allowed.has(raw) ? (raw as ReasoningEffort) : undefined;
+      const updated = db.updateRoomEffort(req.params.id, nextEffort);
+      if (!updated) return reply.code(404).send({ error: '任务群不存在' });
+      hub.broadcast({ type: 'room:updated', room: updated });
+      return { ok: true, room: updated };
+    },
+  );
 
   app.post<{ Params: { id: string }; Body: { feedback?: string } }>(
     '/api/rooms/:id/negotiate',

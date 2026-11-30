@@ -5,26 +5,33 @@ import type {
   ChatMessage,
   CollaborationPlan,
   MemoryEntry,
+  ReasoningEffort,
   Room,
   RoomActivityItem,
   RoomCheckpoint,
   RoomGitStatus,
   RoomStatus,
   RoutineTask,
+  UsageAnalyticsResponse,
   UsageSummary,
 } from '@am/shared';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   BarChart3,
   Brain,
   CalendarClock,
   Check,
   CheckCircle2,
+  Clock,
   Columns2,
   Copy,
+  Database,
   FileText,
   FolderOpen,
   FolderPlus,
+  Gauge,
   GitBranch,
   GitMerge,
   Layers,
@@ -39,14 +46,15 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Send,
   Settings2,
+  Sparkles,
   Trash2,
   Upload,
   UserMinus,
   UserPlus,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
@@ -58,7 +66,7 @@ import { AttachmentList } from './components/AttachmentList';
 import { ChatMessageItem, formatElapsed } from './components/ChatMessageItem';
 import { UsageSummaryCard } from './components/UsageSummaryCard';
 
-// 按需懒加载四个管理弹窗，显著压缩首屏 JS 体积
+// 按需懒加载管理与统计大盘弹窗，保持首屏主包极致轻快
 const AgentRegistryModal = lazy(() =>
   import('./components/AgentRegistryModal').then((m) => ({ default: m.AgentRegistryModal })),
 );
@@ -71,6 +79,15 @@ const MemoryModal = lazy(() =>
 const RoutinesModal = lazy(() =>
   import('./components/RoutinesModal').then((m) => ({ default: m.RoutinesModal })),
 );
+const UsageAnalyticsModal = lazy(() =>
+  import('./components/UsageAnalyticsModal').then((m) => ({ default: m.UsageAnalyticsModal })),
+);
+
+function fmtShortTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(Math.round(n));
+}
 
 const STATUS_META: Record<RoomStatus, { label: string; dot: string; badge: string }> = {
   briefing: { label: '筹备中', dot: 'bg-[#A69282]', badge: 'bg-[#EFE6D9] text-[#6E5B4D]' },
@@ -173,6 +190,9 @@ export function App() {
   const [showCreateRoom, setShowCreateRoom] = useState(false);
   const [showMemories, setShowMemories] = useState(false);
   const [showRoutines, setShowRoutines] = useState(false);
+  const [showUsageDashboard, setShowUsageDashboard] = useState(false);
+  const [usageAnalytics, setUsageAnalytics] = useState<UsageAnalyticsResponse | null>(null);
+  const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const [rightTab, setRightTab] = useState<'workflow' | 'artifacts' | 'git' | 'usage'>('workflow');
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactItem | null>(null);
 
@@ -192,6 +212,7 @@ export function App() {
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
+  const showScrollBottomRef = useRef(false);
   const filePickerRef = useRef<HTMLInputElement>(null);
   const folderPickerRef = useRef<HTMLInputElement>(null);
   const chatDragDepthRef = useRef(0);
@@ -199,20 +220,24 @@ export function App() {
   activeRoomIdRef.current = activeRoomId;
 
   const loadBootstrap = useCallback(async () => {
-    const [healthRes, agentsRes, roomsRes, memRes, rtnRes, usageRes] = await Promise.all([
-      api.health(),
-      api.listAgents(),
-      api.listRooms(),
-      api.listMemories(),
-      api.listRoutines(),
-      api.getGlobalUsage(),
-    ]);
+    // 首屏仅请求 limit=0 的极轻量自然日聚合摘要（< 1KB），绝不在启动时拉取成百上千条调用流水
+    const [healthRes, agentsRes, roomsRes, memRes, rtnRes, usageRes, analyticsRes] =
+      await Promise.all([
+        api.health(),
+        api.listAgents(),
+        api.listRooms(),
+        api.listMemories(),
+        api.listRoutines(),
+        api.getGlobalUsage(),
+        api.getUsageAnalytics(0).catch(() => null),
+      ]);
     setDefaultWorkspaceDir(healthRes.defaultWorkspaceDir);
     setAgents(agentsRes.agents);
     setRooms(roomsRes.rooms);
     setMemories(memRes.memories);
     setRoutines(rtnRes.routines);
     setGlobalUsage(usageRes.usage);
+    if (analyticsRes) setUsageAnalytics(analyticsRes);
     if (!activeRoomIdRef.current && roomsRes.rooms.length > 0) {
       setActiveRoomId(roomsRes.rooms[0].id);
     }
@@ -272,6 +297,8 @@ export function App() {
   useEffect(() => {
     if (activeRoomId) {
       isNearBottomRef.current = true;
+      showScrollBottomRef.current = false;
+      setShowScrollBottomBtn(false);
       setSelectedArtifact(null);
       setSelectedCheckpointDiff(null);
       setGitNotice(null);
@@ -366,6 +393,10 @@ export function App() {
           setRoomUsage(evt.summary);
         }
         void api.getGlobalUsage().then((r) => setGlobalUsage(r.usage));
+        void api
+          .getUsageAnalytics(0)
+          .then((res) => setUsageAnalytics(res))
+          .catch(() => undefined);
         return;
       }
       if (evt.type === 'message:created') {
@@ -470,7 +501,7 @@ export function App() {
     [showLeftPane, showCenterPane, showRightPane],
   );
 
-  // 键盘快捷键：⌘B 切换左栏、⌘M 切换中栏、⌘J 或 ⌘\ 切换右栏
+  // 键盘快捷键：⌘B 左栏、⌘M 中栏、⌘J/⌘\ 右栏、⌘U 全屏光学用量统计大盘
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
@@ -481,6 +512,9 @@ export function App() {
       } else if (k === 'j' || e.key === '\\') {
         e.preventDefault();
         togglePane('right');
+      } else if (k === 'u') {
+        e.preventDefault();
+        setShowUsageDashboard((v) => !v);
       } else if (k === 'm') {
         // 避免与部分输入冲突，仅在非输入框聚焦时响应 ⌘M
         const tag = (e.target as HTMLElement | null)?.tagName;
@@ -828,6 +862,98 @@ export function App() {
 
   const isMac = window.amDesktop?.platform === 'darwin';
 
+  // 底部四图标实时遥测指标（速率 · 缓存命中 · 本群上下文 · 近 5h 活跃）
+  const telemetryMetrics = useMemo(() => {
+    const base = roomUsage.totalCalls > 0 ? roomUsage : globalUsage;
+    const sec = Math.max(0.2, base.totalDurationMs / 1000);
+    const tps =
+      base.totalCalls > 0
+        ? ((base.totalOutputTokens > 0 ? base.totalOutputTokens : base.totalTokens) / sec).toFixed(1)
+        : '0.0';
+    const cachePct =
+      base.totalInputTokens > 0
+        ? Math.round((base.totalCachedInputTokens / base.totalInputTokens) * 100)
+        : 0;
+    const recent5hTok = usageAnalytics?.recent5hTokens ?? 0;
+    const recent5hCalls = usageAnalytics?.recent5hCalls ?? 0;
+    return {
+      tps,
+      cachePct,
+      roomTok: fmtShortTokens(roomUsage.totalTokens),
+      recent5hTok: fmtShortTokens(recent5hTok),
+      recent5hCalls,
+      isRoomScope: roomUsage.totalCalls > 0,
+    };
+  }, [roomUsage, globalUsage, usageAnalytics]);
+
+  // 欢迎主页近 16 周微缩活跃热力图与「相当于写下 N 本书」趣味里程碑
+  const homeAlbumSummary = useMemo(() => {
+    const map = new Map<string, number>();
+    let maxTok = 0;
+    let activeDays = 0;
+    for (const b of usageAnalytics?.dailyBuckets ?? []) {
+      map.set(b.date, b.totalTokens);
+      if (b.calls > 0) {
+        activeDays += 1;
+        if (b.totalTokens > maxTok) maxTok = b.totalTokens;
+      }
+    }
+    const now = new Date();
+    const endDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const gridEnd = new Date(endDay);
+    gridEnd.setDate(endDay.getDate() + (6 - endDay.getDay()));
+
+    const cols: Array<Array<{ date: string; tokens: number; future: boolean }>> = [];
+    for (let w = 15; w >= 0; w -= 1) {
+      const col: Array<{ date: string; tokens: number; future: boolean }> = [];
+      for (let d = 0; d < 7; d += 1) {
+        const cell = new Date(gridEnd);
+        cell.setDate(gridEnd.getDate() - w * 7 - (6 - d));
+        const key = `${cell.getFullYear()}-${String(cell.getMonth() + 1).padStart(2, '0')}-${String(
+          cell.getDate(),
+        ).padStart(2, '0')}`;
+        col.push({
+          date: key,
+          tokens: map.get(key) ?? 0,
+          future: cell.getTime() > endDay.getTime(),
+        });
+      }
+      cols.push(col);
+    }
+
+    // 按每本中文书约 12 万 Tokens 换算创作体感里程碑
+    const booksCount = (globalUsage.totalTokens / 120_000).toFixed(1);
+    const topAgent = globalUsage.byAgent[0]?.agentName ?? enabledAgents[0]?.name ?? '待唤醒';
+    return { cols, maxTok, activeDays, booksCount, topAgent };
+  }, [usageAnalytics?.dailyBuckets, globalUsage, enabledAgents]);
+
+  // 右栏 Git Diff 新增/删除行数统计徽标（借鉴 Prism 审查 +add -del 视觉）
+  const activeDiffLineCounts = useMemo(() => {
+    const raw = selectedCheckpointDiff ? selectedCheckpointDiff.diffText : gitStatus?.diffText ?? '';
+    if (!raw) return { added: 0, removed: 0 };
+    let added = 0;
+    let removed = 0;
+    for (const line of raw.split('\n')) {
+      if (line.startsWith('+') && !line.startsWith('+++')) added += 1;
+      else if (line.startsWith('-') && !line.startsWith('---')) removed += 1;
+    }
+    return { added, removed };
+  }, [selectedCheckpointDiff, gitStatus?.diffText]);
+
+  const handleCycleEffort = async () => {
+    if (!activeRoom) return;
+    const order: Array<ReasoningEffort | undefined> = [undefined, 'medium', 'high', 'xhigh'];
+    const cur = activeRoom.executionEffort === 'auto' ? undefined : activeRoom.executionEffort;
+    const idx = order.indexOf(cur);
+    const next = order[(idx + 1) % order.length];
+    try {
+      const { room } = await api.updateRoomEffort(activeRoom.id, next);
+      setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
+    } catch {
+      // ignore
+    }
+  };
+
   /** 右上角仿 Antigravity 风格的三窗口独立显隐切换按钮组 */
   const renderPaneToggles = () => (
     <div className="flex items-center gap-0.5 rounded-xl border border-[#E5D9C9] bg-[#FAF5EC] p-0.5 shadow-2xs">
@@ -1162,53 +1288,141 @@ export function App() {
               <div className="text-xs font-medium text-[#8C7767]">Agent Manager 工作台</div>
               {renderPaneToggles()}
             </header>
-            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-            <img
-              src="/am-logo.png"
-              alt="Agent Manager Logo"
-              className="h-24 w-24 rounded-3xl border border-[#E6D8C7] bg-white object-cover shadow-[0_12px_32px_rgba(160,105,60,0.16)]"
-            />
-            <h1 className="mt-5 text-2xl font-bold tracking-tight text-[#2E221B]">
-              欢迎回到 Agent Manager 温暖客厅
-            </h1>
-            <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-[#6E5B4D]">
-              把电脑里的好帮手们拉到同一张阳光圆桌旁：
-              <br />
-              说说你的想法 → 大家看看各自特长商量谁干哪一环 → 你点头拍板 → 一起把事儿做得漂漂亮亮。
-            </p>
+            <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6 text-center">
+              <img
+                src="/am-logo.png"
+                alt="Agent Manager Logo"
+                className="h-20 w-20 rounded-3xl border border-[#E6D8C7] bg-white object-cover shadow-[0_12px_32px_rgba(160,105,60,0.16)]"
+              />
+              <h1 className="mt-4 text-2xl font-bold tracking-tight text-[#2E221B]">
+                欢迎回到 Agent Manager 温暖客厅
+              </h1>
+              <p className="mt-2 max-w-lg text-sm leading-relaxed text-[#6E5B4D]">
+                把电脑里的好帮手们拉到同一张阳光圆桌旁：
+                <br />
+                说说你的想法 → 大家商量分工 → 你点头拍板 → 齐心把事儿做得漂漂亮亮。
+              </p>
 
-            {/* 展示已在家就位的小伙伴 Logo */}
-            {enabledAgents.length > 0 && (
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-                {enabledAgents.map((a) => (
-                  <div
-                    key={a.id}
-                    className="flex items-center gap-2 rounded-2xl border border-[#EAE0D3] bg-white px-3.5 py-2 shadow-xs"
-                  >
-                    <AgentAvatar agent={a} size="sm" />
-                    <div className="text-left">
-                      <div className="text-xs font-semibold text-[#2E221B]">{a.name}</div>
-                      <div className="text-[10px] text-[#8C7767]">{a.capabilities.strengths[0] ?? '就绪'}</div>
+              {/* 暖白画册风双栏概览卡（近 16 周活跃微缩热力图 + 在家伙伴点将台） */}
+              <div className="mt-6 grid w-full max-w-3xl gap-4 text-left md:grid-cols-2">
+                <div className="flex flex-col justify-between rounded-3xl border border-[#EAE0D3] bg-white/95 p-4 shadow-[0_6px_22px_rgba(140,95,55,0.06)]">
+                  <div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-[#2E221B]">活跃轨迹 · 近 16 周</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowUsageDashboard(true)}
+                        className="inline-flex items-center gap-1 font-semibold text-[#C85A2B] hover:underline"
+                      >
+                        <BarChart3 className="h-3 w-3" /> 用量看板
+                      </button>
+                    </div>
+                    <div className="mt-3 flex justify-between gap-1">
+                      {homeAlbumSummary.cols.map((col, cIdx) => (
+                        <div key={cIdx} className="flex flex-col gap-1">
+                          {col.map((cell) => {
+                            const ratio =
+                              homeAlbumSummary.maxTok > 0
+                                ? cell.tokens / homeAlbumSummary.maxTok
+                                : 0;
+                            const bg = cell.future
+                              ? 'bg-transparent'
+                              : cell.tokens === 0
+                                ? 'bg-[#EFE7DC]'
+                                : ratio < 0.25
+                                  ? 'bg-[#F8D5BA]'
+                                  : ratio < 0.6
+                                    ? 'bg-[#EB9B6A]'
+                                    : 'bg-[#D66A36]';
+                            return (
+                              <div
+                                key={cell.date}
+                                title={
+                                  cell.future
+                                    ? ''
+                                    : `${cell.date} · ${fmtShortTokens(cell.tokens)} Tokens`
+                                }
+                                className={`h-2.5 w-2.5 rounded-[2.5px] ${bg}`}
+                              />
+                            );
+                          })}
+                        </div>
+                      ))}
                     </div>
                   </div>
-                ))}
-              </div>
-            )}
 
-            <div className="mt-7 flex flex-wrap justify-center gap-3">
-              <button
-                onClick={() => setShowCreateRoom(true)}
-                className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-6 py-2.5 text-sm font-semibold text-white shadow-md shadow-[#E07A48]/25 hover:opacity-95"
-              >
-                <MessageSquarePlus className="h-4 w-4" /> 拉起第一个协作群
-              </button>
-              <button
-                onClick={() => setShowRegistry(true)}
-                className="flex items-center gap-2 rounded-2xl border border-[#DFD2C1] bg-white px-4 py-2.5 text-sm font-medium text-[#4A3A2E] hover:bg-[#F5EFE6]"
-              >
-                <Settings2 className="h-4 w-4 text-[#D96B38]" /> 管理成员 ({enabledAgents.length})
-              </button>
-            </div>
+                  <div className="mt-3.5 border-t border-[#F2E9DC] pt-3">
+                    <div className="text-base font-bold text-[#2E221B]">
+                      相当于写下 {homeAlbumSummary.booksCount} 本书
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[#7A6555]">
+                      累计 {fmtShortTokens(globalUsage.totalTokens)} Tokens · {globalUsage.totalCalls}{' '}
+                      轮调用 · 活跃 {homeAlbumSummary.activeDays} 天 · 主力 {homeAlbumSummary.topAgent}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col justify-between rounded-3xl border border-[#EAE0D3] bg-white/95 p-4 shadow-[0_6px_22px_rgba(140,95,55,0.06)]">
+                  <div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-[#2E221B]">在家就位的小伙伴</span>
+                      <span className="rounded-full bg-[#EAF8F1] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#266B4C]">
+                        {enabledAgents.length} READY
+                      </span>
+                    </div>
+                    <div className="mt-3 max-h-32 space-y-2 overflow-y-auto pr-1">
+                      {enabledAgents.length === 0 ? (
+                        <div className="py-4 text-center text-xs text-[#8C7767]">
+                          尚未启用 CLI 成员，点击下方按钮一键扫描本机工具
+                        </div>
+                      ) : (
+                        enabledAgents.map((a) => (
+                          <div
+                            key={a.id}
+                            className="flex items-center justify-between rounded-xl border border-[#F0E6D8] bg-[#FCF9F4] px-2.5 py-1.5"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <AgentAvatar agent={a} size="xs" />
+                              <span className="truncate text-xs font-semibold text-[#2E221B]">
+                                {a.name}
+                              </span>
+                            </div>
+                            <span className="shrink-0 text-[10px] text-[#8C7767]">
+                              {a.capabilities.strengths[0] ?? a.protocol.toUpperCase()}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-3.5 flex items-center justify-between border-t border-[#F2E9DC] pt-3 text-[11px] text-[#7A6555]">
+                    <span>100% 本机驱动 · 零付费 API</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowRegistry(true)}
+                      className="font-semibold text-[#C85A2B] hover:underline"
+                    >
+                      测连通 / 配新成员 →
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-6 flex flex-wrap justify-center gap-3">
+                <button
+                  onClick={() => setShowCreateRoom(true)}
+                  className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-6 py-2.5 text-sm font-semibold text-white shadow-md shadow-[#E07A48]/25 hover:opacity-95"
+                >
+                  <MessageSquarePlus className="h-4 w-4" /> 拉起新协作群
+                </button>
+                <button
+                  onClick={() => setShowRegistry(true)}
+                  className="flex items-center gap-2 rounded-2xl border border-[#DFD2C1] bg-white px-4 py-2.5 text-sm font-medium text-[#4A3A2E] hover:bg-[#F5EFE6]"
+                >
+                  <Settings2 className="h-4 w-4 text-[#D96B38]" /> 管理成员 ({enabledAgents.length})
+                </button>
+              </div>
             </div>
           </>
         ) : (
@@ -1300,59 +1514,84 @@ export function App() {
               </div>
             </header>
 
-            {/* 群聊消息流（智能贴底：用户上翻历史时不被流式输出强行拉回底部） */}
-            <div
-              ref={chatScrollRef}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 120;
-              }}
-              className="flex-1 overflow-y-auto px-5 py-4"
-            >
-              <div className="mx-auto max-w-4xl space-y-4">
-                {messages.map((msg) => {
-                  const msgActivity = roomActivities.find((a) => a.messageId === msg.id);
-                  const isStreaming =
-                    msg.kind !== 'error' && (Boolean(msg.metadata?.streaming) || Boolean(msgActivity));
-                  const cardPlan =
-                    msg.kind === 'plan_card'
-                      ? (msg.metadata?.plan as CollaborationPlan | undefined)
-                      : undefined;
-                  const isLatestPendingPlan = Boolean(
-                    cardPlan &&
-                      activeRoom.status === 'pending_approval' &&
-                      activeRoom.plan?.version === cardPlan.version,
-                  );
+            {/* 群聊消息流（智能贴底 + 上翻时浮现 Prism 风格回到底部圆钮） */}
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <div
+                ref={chatScrollRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+                  isNearBottomRef.current = gap <= 120;
+                  const nextShow = gap > 180;
+                  if (showScrollBottomRef.current !== nextShow) {
+                    showScrollBottomRef.current = nextShow;
+                    setShowScrollBottomBtn(nextShow);
+                  }
+                }}
+                className="flex-1 overflow-y-auto px-5 py-4"
+              >
+                <div className="mx-auto max-w-4xl space-y-4">
+                  {messages.map((msg) => {
+                    const msgActivity = roomActivities.find((a) => a.messageId === msg.id);
+                    const isStreaming =
+                      msg.kind !== 'error' &&
+                      (Boolean(msg.metadata?.streaming) || Boolean(msgActivity));
+                    const cardPlan =
+                      msg.kind === 'plan_card'
+                        ? (msg.metadata?.plan as CollaborationPlan | undefined)
+                        : undefined;
+                    const isLatestPendingPlan = Boolean(
+                      cardPlan &&
+                        activeRoom.status === 'pending_approval' &&
+                        activeRoom.plan?.version === cardPlan.version,
+                    );
 
-                  return (
-                    <ChatMessageItem
-                      key={msg.id}
-                      msg={msg}
-                      agent={agentById.get(msg.senderId)}
-                      agentById={agentById}
-                      activeMembers={activeMembers}
-                      activity={msgActivity}
-                      liveNowMs={isStreaming ? nowMs : undefined}
-                      isLatestPendingPlan={isLatestPendingPlan}
-                      latestRoomPlan={isLatestPendingPlan ? activeRoom.plan : undefined}
-                      actionBusy={actionBusy}
-                      onApprovePlan={handleApprovePlan}
-                      onRenegotiate={handleRenegotiate}
-                      onRespondPermission={handleRespondPermission}
-                    />
-                  );
-                })}
-                <div ref={chatBottomRef} />
+                    return (
+                      <ChatMessageItem
+                        key={msg.id}
+                        msg={msg}
+                        agent={agentById.get(msg.senderId)}
+                        agentById={agentById}
+                        activeMembers={activeMembers}
+                        activity={msgActivity}
+                        liveNowMs={isStreaming ? nowMs : undefined}
+                        isLatestPendingPlan={isLatestPendingPlan}
+                        latestRoomPlan={isLatestPendingPlan ? activeRoom.plan : undefined}
+                        actionBusy={actionBusy}
+                        onApprovePlan={handleApprovePlan}
+                        onRenegotiate={handleRenegotiate}
+                        onRespondPermission={handleRespondPermission}
+                      />
+                    );
+                  })}
+                  <div ref={chatBottomRef} />
+                </div>
               </div>
+
+              {showScrollBottomBtn && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    isNearBottomRef.current = true;
+                    showScrollBottomRef.current = false;
+                    setShowScrollBottomBtn(false);
+                    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  title="回到最新消息底部"
+                  className="absolute bottom-3 left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-[#E2D4C3] bg-white/95 text-[#6E5B4D] shadow-md backdrop-blur-xs transition hover:border-[#E07A48] hover:text-[#C85A2B]"
+                >
+                  <ArrowDown className="h-4 w-4" />
+                </button>
+              )}
             </div>
 
-            {/* 全局实时工作实况条（像 Antigravity 窗口一样实时展示谁在干什么、耗时多久，绝不让人误以为卡死） */}
+            {/* 全局实时工作实况条 */}
             {(roomActivities.length > 0 ||
               activeRoom.status === 'negotiating' ||
               activeRoom.status === 'executing') && (
               <div className="border-t border-[#F0D6BE] bg-gradient-to-r from-[#FFF7EF] via-[#FCF9F4] to-[#F3FBF6]">
                 <div className="am-shimmer-bar h-0.5 w-full" />
-                <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-5 py-2 text-xs">
+                <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-5 py-1.5 text-xs">
                   <div className="min-w-0 flex-1 space-y-1">
                     {roomActivities.length > 0 ? (
                       roomActivities.map((act) => {
@@ -1398,22 +1637,22 @@ export function App() {
               </div>
             )}
 
-            {/* 底部群聊输入框（支持拖放文件/照片/表格/文件夹、粘贴截图、引用本机路径） */}
-            <div className="border-t border-[#E6DBCD] bg-white/90 px-5 py-3">
+            {/* 底部 Prism 风格悬浮思考流光输入舱 + 内嵌四维实时遥测条 */}
+            <div className="px-4 pt-2 pb-3.5">
               <div className="mx-auto max-w-4xl">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7A6555]">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span>呼叫某位成员：</span>
+                {/* 悬浮顶栏：@成员一键呼叫与拉人进退群 */}
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 px-1 text-[11px] text-[#7A6555]">
+                  <div className="flex flex-wrap items-center gap-1">
                     {activeMembers.map((m) => (
                       <div
                         key={m.id}
-                        className="group inline-flex items-center overflow-hidden rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] transition hover:border-[#E07A48] hover:bg-[#FFF0E3]"
+                        className="group inline-flex items-center overflow-hidden rounded-full border border-[#E6DBCD] bg-white/90 transition hover:border-[#E07A48] hover:bg-[#FFF0E3]"
                       >
                         <button
                           type="button"
                           onClick={() => insertMention(m.slug)}
-                          title={`点击在输入框插入 @${m.slug}`}
-                          className="flex items-center gap-1 px-2 py-0.5 font-mono text-[#4A3A2E] group-hover:text-[#C85A2B]"
+                          title={`点击插入 @${m.slug}`}
+                          className="flex items-center gap-1 px-2 py-0.5 font-mono text-[11px] text-[#4A3A2E] group-hover:text-[#C85A2B]"
                         >
                           <AgentAvatar agent={m} size="xs" />@{m.slug}
                         </button>
@@ -1423,7 +1662,7 @@ export function App() {
                             disabled={Boolean(memberBusyId)}
                             onClick={() => void handleToggleRoomMember(m.id)}
                             title={`将 ${m.name} 移出当前任务群`}
-                            className="border-l border-[#EAE0D3] px-1.5 py-1 text-[#A28F80] transition hover:bg-[#FFE6E6] hover:text-[#C94B4B] disabled:opacity-40"
+                            className="border-l border-[#EAE0D3] px-1.5 py-0.5 text-[#A28F80] transition hover:bg-[#FFE6E6] hover:text-[#C94B4B] disabled:opacity-40"
                           >
                             <X className="h-2.5 w-2.5" />
                           </button>
@@ -1433,54 +1672,22 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setShowMemberBar((v) => !v)}
-                      className={`flex items-center gap-1 rounded-xl border px-2 py-0.5 text-[11px] font-medium transition ${
+                      className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
                         showMemberBar
                           ? 'border-[#E07A48] bg-[#FFF0E3] text-[#C85A2B]'
-                          : 'border-dashed border-[#D6C5B2] bg-white text-[#6E5B4D] hover:border-[#E07A48] hover:bg-[#FFF6EE] hover:text-[#C85A2B]'
+                          : 'border-dashed border-[#D6C5B2] bg-white/80 text-[#6E5B4D] hover:border-[#E07A48] hover:bg-[#FFF6EE] hover:text-[#C85A2B]'
                       }`}
                       title="拉新小伙伴加入当前任务群，或让成员退群"
                     >
                       <UserPlus className="h-3 w-3" />
                       {availableToJoinAgents.length > 0
                         ? `拉人/退群 (+${availableToJoinAgents.length})`
-                        : '进退群管理'}
-                    </button>
-                  </div>
-
-                  {/* 附件与路径引用快捷按钮栏 */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => filePickerRef.current?.click()}
-                      className="flex items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2.5 py-1 text-[11px] font-medium text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3]"
-                      title="选择文件、照片或 Excel/CSV 表格（也可直接拖进窗口或 Cmd+V 粘贴截图）"
-                    >
-                      <Paperclip className="h-3 w-3 text-[#D96B38]" /> 文件/照片/表格
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handlePickNativeFolderRef()}
-                      className="flex items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2.5 py-1 text-[11px] font-medium text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3]"
-                      title="拖入或选择整个文件夹"
-                    >
-                      <FolderPlus className="h-3 w-3 text-[#C97612]" /> 文件夹
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowPathBar((v) => !v)}
-                      className={`flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-medium transition ${
-                        showPathBar
-                          ? 'border-[#35855E] bg-[#EAF8F1] text-[#266B4C]'
-                          : 'border-[#E6DBCD] bg-[#FAF6F0] text-[#4A3A2E] hover:border-[#35855E] hover:bg-[#EAF8F1]'
-                      }`}
-                      title="零拷贝直接引用本机文件或文件夹绝对路径"
-                    >
-                      <Link2 className="h-3 w-3 text-[#35855E]" /> 引用路径
+                        : '进退群'}
                     </button>
                   </div>
                 </div>
 
-                {/* 当前任务群成员进退管理条 */}
+                {/* 展开态抽屉：群成员进退管理条 */}
                 {showMemberBar && (
                   <div className="mb-2 rounded-2xl border border-[#F0C8A8] bg-[#FFF8F2] px-3 py-2.5 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1583,52 +1790,189 @@ export function App() {
                   </div>
                 )}
 
-                <AttachmentList
-                  items={pendingAttachments}
-                  compact
-                  onRemove={(id) =>
-                    setPendingAttachments((prev) => prev.filter((item) => item.id !== id))
-                  }
-                />
+                {/* 温润原木客厅风输入舱（统一圆角与色盘，零冷色违和感） */}
+                <div
+                  className={`am-prism-composer-wrap ${
+                    hasLiveWork ? 'am-prism-composer-active' : ''
+                  }`}
+                >
+                  <div className="rounded-[19px] bg-white px-3.5 pt-2.5 pb-2">
+                    {pendingAttachments.length > 0 && (
+                      <div className="mb-1.5">
+                        <AttachmentList
+                          items={pendingAttachments}
+                          compact
+                          onRemove={(id) =>
+                            setPendingAttachments((prev) => prev.filter((item) => item.id !== id))
+                          }
+                        />
+                      </div>
+                    )}
 
-                <div className="flex items-end gap-2">
-                  <textarea
-                    rows={2}
-                    value={inputText}
-                    onChange={(e) => setInputText(e.target.value)}
-                    onPaste={(e) => void handleChatPaste(e)}
-                    onKeyDown={(e) => {
-                      // 严防中文/日文输入法选词回车误触，且改为 ⌘+Enter / Ctrl+Enter 发送、Enter 正常换行
-                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                        e.preventDefault();
-                        void handleSend(false);
-                      }
-                    }}
-                    placeholder={`在群里说话（Enter 换行，${isMac ? '⌘+Enter' : 'Ctrl+Enter'} 发送；可拖入文件/照片/表格/文件夹或 @成员）…`}
-                    className="flex-1 resize-none rounded-2xl border border-[#E2D6C7] bg-[#FCF9F4] px-3.5 py-2.5 text-sm text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:bg-white focus:outline-none"
-                  />
-                  {activeRoom.status === 'pending_approval' && (
-                    <button
-                      onClick={() => void handleSend(true)}
-                      disabled={sending || (!inputText.trim() && pendingAttachments.length === 0)}
-                      className="rounded-2xl border border-[#F2C98A] bg-[#FEF5E2] px-3.5 py-2.5 text-xs font-semibold text-[#B86A14] hover:bg-[#FDEBC7] disabled:opacity-40"
-                    >
-                      按意见重议
-                    </button>
-                  )}
-                  <button
-                    onClick={() => void handleSend(false)}
-                    disabled={sending || (!inputText.trim() && pendingAttachments.length === 0)}
-                    title={`发送消息（${isMac ? '⌘+Enter' : 'Ctrl+Enter'}）`}
-                    className="flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-40"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    <span>{sending ? '发送中…' : '发送'}</span>
-                    <span className="rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
-                      {isMac ? '⌘↩' : '⌃↩'}
-                    </span>
-                  </button>
+                    <textarea
+                      rows={2}
+                      value={inputText}
+                      onChange={(e) => setInputText(e.target.value)}
+                      onPaste={(e) => void handleChatPaste(e)}
+                      onKeyDown={(e) => {
+                        // 严防中文/日文输入法选词回车误触，且保持 ⌘+Enter / Ctrl+Enter 发送、Enter 正常换行
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                          e.preventDefault();
+                          void handleSend(false);
+                        }
+                      }}
+                      placeholder={`在群里说话（Enter 换行，${isMac ? '⌘+Enter' : 'Ctrl+Enter'} 发送；可拖放文件/照片/表格/文件夹或 @成员）…`}
+                      className="w-full resize-none bg-transparent px-1 py-1 text-sm text-[#2E221B] placeholder-[#A59283] focus:outline-none"
+                    />
+
+                    {/* 输入舱内嵌底栏：左侧附件与推理档位 · 右侧温润四维指标条 + 发送按钮 */}
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[#F3ECE2] pt-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => filePickerRef.current?.click()}
+                          className="flex h-7 items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2.5 text-[11px] font-medium text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3] hover:text-[#C85A2B]"
+                          title="选择文件、照片或 Excel/CSV 表格（也支持拖放或 Cmd+V 粘贴截图）"
+                        >
+                          <Paperclip className="h-3 w-3 text-[#D96B38]" />
+                          <span className="hidden sm:inline">文件/照片</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handlePickNativeFolderRef()}
+                          className="flex h-7 items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2.5 text-[11px] font-medium text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3] hover:text-[#C85A2B]"
+                          title="拖入或选择整个文件夹"
+                        >
+                          <FolderPlus className="h-3 w-3 text-[#C97612]" />
+                          <span className="hidden sm:inline">文件夹</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowPathBar((v) => !v)}
+                          className={`flex h-7 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-medium transition ${
+                            showPathBar
+                              ? 'border-[#35855E] bg-[#EAF8F1] text-[#266B4C]'
+                              : 'border-[#E6DBCD] bg-[#FAF6F0] text-[#4A3A2E] hover:border-[#35855E] hover:bg-[#EAF8F1]'
+                          }`}
+                          title="零拷贝引用本机绝对路径"
+                        >
+                          <Link2 className="h-3 w-3 text-[#35855E]" />
+                          <span className="hidden sm:inline">路径</span>
+                        </button>
+
+                        {/* 推理强度切换钮（自适应 / 标准 / 高 / 极高） */}
+                        <button
+                          type="button"
+                          onClick={() => void handleCycleEffort()}
+                          title="点击切换本任务群执行阶段的推理深度档位"
+                          className="flex h-7 items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2.5 text-[11px] font-medium text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3] hover:text-[#C85A2B]"
+                        >
+                          <Sparkles className="h-3 w-3 text-[#D96B38]" />
+                          <span>
+                            {activeRoom.executionEffort === 'xhigh'
+                              ? '推理: 极高'
+                              : activeRoom.executionEffort === 'high'
+                                ? '推理: 高'
+                                : activeRoom.executionEffort === 'medium'
+                                  ? '推理: 标准'
+                                  : '推理: 自适应'}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {/* 温暖大地色系四图标状态条（速率 · 缓存 · 本群Token · 5h活跃），悬停看详情 & 点击开看板 */}
+                        <div className="group relative hidden items-center lg:flex">
+                          <button
+                            type="button"
+                            onClick={() => setShowUsageDashboard(true)}
+                            className="flex h-7 items-center gap-2.5 rounded-xl border border-[#EAE0D3] bg-[#FAF6F0] px-2.5 font-mono text-[11px] font-medium text-[#5A483B] transition hover:border-[#E07A48] hover:bg-[#FFF6EE]"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              <Zap className="h-3 w-3 text-[#D96B38]" />
+                              {telemetryMetrics.tps}/s
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <Database className="h-3 w-3 text-[#35855E]" />
+                              {telemetryMetrics.cachePct}%
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <Gauge className="h-3 w-3 text-[#8C6D53]" />
+                              {telemetryMetrics.roomTok}
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="h-3 w-3 text-[#C47A2B]" />
+                              {telemetryMetrics.recent5hTok}
+                            </span>
+                          </button>
+
+                          {/* 悬停遥测详情浮卡 */}
+                          <div className="pointer-events-none invisible absolute right-0 bottom-full z-30 mb-2 w-60 rounded-2xl border border-[#E5D7C6] bg-white p-3 text-left text-[11px] opacity-0 shadow-lg transition-opacity duration-150 group-hover:visible group-hover:opacity-100">
+                            <div className="mb-1.5 flex items-center justify-between font-bold text-[#2E221B]">
+                              <span>实时用量速览</span>
+                              <span className="text-[10px] font-normal text-[#C85A2B]">
+                                看板 ({isMac ? '⌘U' : 'Ctrl+U'}) ↗
+                              </span>
+                            </div>
+                            <div className="space-y-1 text-[#5A483B]">
+                              <div className="flex justify-between">
+                                <span>吞吐均速</span>
+                                <span className="font-mono font-semibold text-[#D96B38]">
+                                  {telemetryMetrics.tps} tok/s
+                                </span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span>缓存命中率</span>
+                                <span className="font-mono font-semibold text-[#2B7351]">
+                                  {telemetryMetrics.cachePct}%
+                                </span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span>当前任务群</span>
+                                <span className="font-mono font-semibold text-[#2E221B]">
+                                  {telemetryMetrics.roomTok} ({roomUsage.totalCalls}轮)
+                                </span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span>本机近 5h 活跃</span>
+                                <span className="font-mono font-semibold text-[#B86A14]">
+                                  {telemetryMetrics.recent5hTok} ({telemetryMetrics.recent5hCalls}轮)
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {activeRoom.status === 'pending_approval' && (
+                          <button
+                            onClick={() => void handleSend(true)}
+                            disabled={
+                              sending || (!inputText.trim() && pendingAttachments.length === 0)
+                            }
+                            className="rounded-xl border border-[#F2C98A] bg-[#FEF5E2] px-3 py-1.5 text-xs font-semibold text-[#B86A14] hover:bg-[#FDEBC7] disabled:opacity-40"
+                          >
+                            按意见重议
+                          </button>
+                        )}
+
+                        <button
+                          onClick={() => void handleSend(false)}
+                          disabled={
+                            sending || (!inputText.trim() && pendingAttachments.length === 0)
+                          }
+                          title={`发送消息（${isMac ? '⌘+Enter' : 'Ctrl+Enter'}）`}
+                          className="flex h-8 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-3.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-95 disabled:opacity-35"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                          <span>{sending ? '发送中…' : '发送'}</span>
+                          <span className="rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
+                            {isMac ? '⌘↩' : '⌃↩'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1922,7 +2266,15 @@ export function App() {
           ) : rightTab === 'git' && activeRoom ? (
             <div className="space-y-3 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-[#4A3A2E]">Git 工作区与 Diff</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-[#4A3A2E]">Git 审查</span>
+                  {(activeDiffLineCounts.added > 0 || activeDiffLineCounts.removed > 0) && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-bold ring-1 ring-[#EAE0D3]">
+                      <span className="text-[#1F7A4C]">+{activeDiffLineCounts.added}</span>
+                      <span className="text-[#C23E3E]">-{activeDiffLineCounts.removed}</span>
+                    </span>
+                  )}
+                </div>
                 <button
                   onClick={() => void refreshGit(activeRoom.id)}
                   disabled={gitLoading}
@@ -2093,6 +2445,21 @@ export function App() {
             </div>
           ) : (
             <div className="space-y-4">
+              <button
+                type="button"
+                onClick={() => setShowUsageDashboard(true)}
+                className="flex w-full items-center justify-between rounded-2xl border border-[#E5D7C6] bg-gradient-to-r from-[#FFF6EE] to-white px-3.5 py-2.5 text-left text-xs shadow-2xs transition hover:border-[#E07A48]"
+              >
+                <div>
+                  <div className="font-bold text-[#2E221B]">打开全屏用量洞察与活动看板</div>
+                  <div className="mt-0.5 text-[10px] text-[#8C7767]">
+                    53 周活跃热力图 · 速率趋势 · 缓存波动诊断
+                  </div>
+                </div>
+                <span className="rounded-lg bg-[#FFE8D6] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#BF5322]">
+                  {isMac ? '⌘U' : 'Ctrl+U'}
+                </span>
+              </button>
               {activeRoom && (
                 <UsageSummaryCard
                   usage={roomUsage}
@@ -2115,6 +2482,15 @@ export function App() {
 
       {/* 弹窗组（按需懒加载） */}
       <Suspense fallback={null}>
+        {showUsageDashboard && (
+          <UsageAnalyticsModal
+            agents={agents}
+            rooms={rooms}
+            activeRoomId={activeRoomId}
+            initialData={usageAnalytics}
+            onClose={() => setShowUsageDashboard(false)}
+          />
+        )}
         {showRegistry && (
           <AgentRegistryModal
             agents={agents}

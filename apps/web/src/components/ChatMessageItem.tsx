@@ -7,9 +7,19 @@ import type {
   RoomActivityItem,
   UsageSummary,
 } from '@am/shared';
-import { CheckCircle2, ChevronDown, ChevronRight, Loader2, ShieldAlert, XCircle } from 'lucide-react';
-import { memo, useState } from 'react';
-import Markdown from 'react-markdown';
+import {
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Loader2,
+  ShieldAlert,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
+import { isValidElement, memo, useMemo, useState, type ReactNode } from 'react';
+import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { AgentAvatar } from './AgentAvatar';
 import { AttachmentList } from './AttachmentList';
@@ -36,6 +46,73 @@ function extractLatestThoughtLine(thinking?: string): string {
   const cleaned = last.replace(/\/bin\/(?:z?sh|bash)\s+-l?c\s+['"]?(.*?)['"]?$/, '$1').trim();
   return cleaned.length > 76 ? `${cleaned.slice(0, 74)}…` : cleaned;
 }
+
+function countTraceSteps(thinking?: string): number {
+  if (!thinking) return 0;
+  return thinking
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean).length;
+}
+
+function extractTextFromReactNode(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractTextFromReactNode).join('');
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractTextFromReactNode(node.props.children);
+  }
+  return '';
+}
+
+/** 带语言标签与右上角一键复制按钮的光学代码块容器 */
+function PrismCodePre({ children }: { children?: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+
+  const { lang, rawCode } = useMemo(() => {
+    let detectedLang = '';
+    if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
+      const cls = children.props.className ?? '';
+      const m = cls.match(/language-([a-z0-9_+-]+)/i);
+      if (m?.[1]) detectedLang = m[1].toUpperCase();
+    }
+    return {
+      lang: detectedLang,
+      rawCode: extractTextFromReactNode(children).replace(/\n$/, ''),
+    };
+  }, [children]);
+
+  const handleCopy = async () => {
+    if (!rawCode) return;
+    await navigator.clipboard.writeText(rawCode);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="my-2.5 overflow-hidden rounded-xl border border-[#E6D8C7] bg-[#F8F2E8]">
+      <div className="flex items-center justify-between border-b border-[#EAE0D2] bg-[#F2E9DC]/85 px-3 py-1.5 text-[10px]">
+        <span className="font-mono font-semibold tracking-wider text-[#8C7767]">
+          {lang || 'CODE'}
+        </span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="inline-flex items-center gap-1 rounded-md border border-[#DFD2C1] bg-white/90 px-2 py-0.5 font-medium text-[#5A483B] transition hover:border-[#E07A48] hover:text-[#C85A2B]"
+        >
+          {copied ? <Check className="h-2.5 w-2.5 text-[#2F7A57]" /> : <Copy className="h-2.5 w-2.5" />}
+          <span>{copied ? '已复制' : '复制'}</span>
+        </button>
+      </div>
+      <pre className="!my-0 !rounded-none !border-0 !bg-transparent px-3.5 py-2.5">
+        {children}
+      </pre>
+    </div>
+  );
+}
+
+const MARKDOWN_COMPONENTS: Components = {
+  pre: ({ children }) => <PrismCodePre>{children}</PrismCodePre>,
+};
 
 interface Props {
   msg: ChatMessage;
@@ -71,7 +148,10 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   onRespondPermission,
 }: Props) {
   const [isThinkingOpen, setIsThinkingOpen] = useState(false);
+  const [traceCopied, setTraceCopied] = useState(false);
   const [permBusy, setPermBusy] = useState(false);
+
+  const traceStepCount = useMemo(() => countTraceSteps(msg.thinking), [msg.thinking]);
 
   if (msg.kind === 'permission_card' && msg.metadata?.permission) {
     const perm = msg.metadata.permission as PendingPermissionRequest;
@@ -186,7 +266,9 @@ export const ChatMessageItem = memo(function ChatMessageItem({
         }`}
       >
         <div className="am-markdown">
-          <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
+          <Markdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
+            {msg.content}
+          </Markdown>
         </div>
       </div>
     );
@@ -202,7 +284,9 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           </div>
           {msg.content && (
             <div className="am-markdown">
-              <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
+              <Markdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
+                {msg.content}
+              </Markdown>
             </div>
           )}
           {msgAtts.length > 0 && <AttachmentList items={msgAtts} />}
@@ -252,7 +336,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
             </span>
           ) : finishedDurationMs ? (
             <span className="rounded-full bg-[#F4ECE0] px-2 py-0.5 text-[10px] text-[#7A6555]">
-              耗时 {(finishedDurationMs / 1000).toFixed(1)}s
+              已执行 {(finishedDurationMs / 1000).toFixed(1)}s
             </span>
           ) : null}
           <span className="text-[10px] text-[#A28F80]">
@@ -269,27 +353,54 @@ export const ChatMessageItem = memo(function ChatMessageItem({
             <button
               type="button"
               onClick={() => setIsThinkingOpen((v) => !v)}
-              className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] font-medium text-[#7A6555] hover:text-[#2E221B]"
+              className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] font-medium text-[#6E5B4D] transition hover:bg-[#F5EDE1] hover:text-[#2E221B]"
             >
               {isMsgStreaming ? (
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E07A48]" />
-              ) : isThinkingOpen ? (
-                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
               ) : (
-                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                <Sparkles className="h-3 w-3 shrink-0 text-[#D97736]" />
               )}
-              <span className="shrink-0">思考与工具执行过程</span>
+              <span className="shrink-0 font-semibold text-[#4A3A2E]">
+                {isMsgStreaming
+                  ? `正在思考与调用工具 · ${elapsedLabel}`
+                  : `已思考${finishedDurationMs ? ` ${(finishedDurationMs / 1000).toFixed(1)}s` : ''} · ${traceStepCount} 条轨迹`}
+              </span>
               {!isThinkingOpen && (
-                <span className="ml-1 truncate font-mono text-[10px] font-normal text-[#8C7767]">
+                <span className="ml-1 min-w-0 flex-1 truncate font-mono text-[10px] font-normal text-[#8C7767]">
                   · {liveDetail}
                 </span>
               )}
+              <span className="ml-auto flex shrink-0 items-center gap-0.5 text-[10px] text-[#9E8B7C]">
+                {isThinkingOpen ? '收起' : '展开明细'}
+                {isThinkingOpen ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
+              </span>
             </button>
             {isMsgStreaming && <div className="am-shimmer-bar h-0.5 w-full" />}
             {isThinkingOpen && msg.thinking && (
-              <pre className="max-h-56 overflow-y-auto border-t border-[#EDE2D3] px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-[#6E5B4D]">
-                {msg.thinking}
-              </pre>
+              <div className="border-t border-[#EDE2D3] bg-[#FCF9F4]">
+                <div className="flex items-center justify-between border-b border-[#F2E9DC] px-3 py-1 text-[10px] text-[#8C7767]">
+                  <span>原始思考与工具执行日志</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(msg.thinking ?? '');
+                      setTraceCopied(true);
+                      setTimeout(() => setTraceCopied(false), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-white hover:text-[#C85A2B]"
+                  >
+                    <Copy className="h-2.5 w-2.5" />
+                    {traceCopied ? '已复制' : '复制轨迹'}
+                  </button>
+                </div>
+                <pre className="max-h-60 overflow-y-auto px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#6E5B4D]">
+                  {msg.thinking}
+                </pre>
+              </div>
             )}
           </div>
         )}
@@ -302,7 +413,9 @@ export const ChatMessageItem = memo(function ChatMessageItem({
         ) : (
           <>
             <div className={`am-markdown ${isErrBubble ? 'text-[#B83B3B]' : ''}`}>
-              <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
+              <Markdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
+                {msg.content}
+              </Markdown>
             </div>
             {isMsgStreaming && Boolean(msg.content.trim()) && (
               <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#F2D9C2] bg-[#FFF8F2] px-3 py-1.5 text-[11px] text-[#8C5B38]">
