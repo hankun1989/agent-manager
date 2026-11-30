@@ -17,11 +17,13 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Coffee,
   Copy,
   FileText,
   FolderOpen,
   GitBranch,
   GitMerge,
+  Home,
   Layers,
   Loader2,
   MessageSquarePlus,
@@ -30,7 +32,6 @@ import {
   RefreshCw,
   Send,
   Settings2,
-  Sparkles,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -38,6 +39,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, subscribeEvents } from './api';
+import { AgentAvatar } from './components/AgentAvatar';
 import { AgentRegistryModal } from './components/AgentRegistryModal';
 import { CreateRoomModal } from './components/CreateRoomModal';
 import { MemoryModal } from './components/MemoryModal';
@@ -46,30 +48,30 @@ import { RoutinesModal } from './components/RoutinesModal';
 import { UsageSummaryCard } from './components/UsageSummaryCard';
 
 const STATUS_META: Record<RoomStatus, { label: string; dot: string; badge: string }> = {
-  briefing: { label: '筹备中', dot: 'bg-slate-400', badge: 'bg-slate-700/60 text-slate-300' },
+  briefing: { label: '筹备中', dot: 'bg-[#A69282]', badge: 'bg-[#EFE6D9] text-[#6E5B4D]' },
   negotiating: {
-    label: '协商分工中',
-    dot: 'bg-amber-400 animate-pulse',
-    badge: 'bg-amber-500/15 text-amber-300',
+    label: '围炉协商中',
+    dot: 'bg-[#E59235] animate-pulse',
+    badge: 'bg-[#FEF3DF] text-[#B86A14]',
   },
   pending_approval: {
-    label: '待你拍板',
-    dot: 'bg-indigo-400 animate-pulse',
-    badge: 'bg-indigo-500/20 text-indigo-300',
+    label: '等你拍板',
+    dot: 'bg-[#E07A48] animate-pulse',
+    badge: 'bg-[#FFE8D6] text-[#BF5322]',
   },
   executing: {
-    label: '分流程干活中',
-    dot: 'bg-emerald-400 animate-pulse',
-    badge: 'bg-emerald-500/15 text-emerald-300',
+    label: '齐心协作中',
+    dot: 'bg-[#3F8E68] animate-pulse',
+    badge: 'bg-[#E8F6EE] text-[#2B7351]',
   },
-  paused: { label: '已暂停', dot: 'bg-orange-400', badge: 'bg-orange-500/15 text-orange-300' },
-  completed: { label: '已完成', dot: 'bg-teal-400', badge: 'bg-teal-500/15 text-teal-300' },
+  paused: { label: '已暂停', dot: 'bg-[#D97736]', badge: 'bg-[#FDEEE3] text-[#B55921]' },
+  completed: { label: '已完成', dot: 'bg-[#35855E]', badge: 'bg-[#E5F5EC] text-[#266B4C]' },
 };
 
 const PHASE_STEPS: Array<{ key: RoomStatus[]; label: string }> = [
   { key: ['briefing'], label: '1.建群' },
-  { key: ['negotiating'], label: '2.协商分工' },
-  { key: ['pending_approval'], label: '3.人类拍板' },
+  { key: ['negotiating'], label: '2.商量分工' },
+  { key: ['pending_approval'], label: '3.你来拍板' },
   { key: ['executing', 'paused', 'completed'], label: '4.分工交付' },
 ];
 
@@ -195,7 +197,6 @@ export function App() {
     }
   }, [activeRoomId, rightTab, refreshGit]);
 
-  // 订阅 WebSocket 实时事件
   useEffect(() => {
     return subscribeEvents((evt) => {
       if (evt.type === 'room:updated') {
@@ -324,7 +325,7 @@ export function App() {
   };
 
   const handleDeleteRoom = async (roomId: string) => {
-    if (!window.confirm('确认删除这个任务群及其聊天记录（若开启了独立 Worktree 也会一并清理）吗？')) return;
+    if (!window.confirm('确认删除这个任务群及其聊天记录吗？')) return;
     await api.deleteRoom(roomId);
   };
 
@@ -381,69 +382,69 @@ export function App() {
   };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#0b0e14] text-slate-100">
-      {/* ==================== 左栏：任务群导航 + 记忆 / 定时 / CLI ==================== */}
-      <aside className="flex w-64 shrink-0 flex-col border-r border-slate-800/80 bg-[#0d1018]">
-        {/* Brand（macOS Electron 桌面端自动留出交通灯拖拽区） */}
+    <div className="flex h-screen w-screen overflow-hidden bg-[#FAF6F0] text-[#2F241D]">
+      {/* ==================== 左栏：温润原木燕麦侧边栏 ==================== */}
+      <aside className="flex w-68 shrink-0 flex-col border-r border-[#E6DBCD] bg-[#F4EDE2]">
+        {/* Brand */}
         <div
-          className={`flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5 ${
+          className={`flex items-center justify-between border-b border-[#E6DBCD] px-4 py-3.5 ${
             window.amDesktop?.platform === 'darwin' ? 'pt-8' : ''
           }`}
         >
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-xs font-black tracking-tight text-white shadow-lg shadow-indigo-500/25">
-              AM
+            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-gradient-to-br from-[#E68854] to-[#D26232] text-white shadow-md shadow-[#D96B38]/25">
+              <Home className="h-4 w-4" />
             </div>
             <div>
-              <div className="text-sm font-semibold tracking-tight text-white">Agent Manager</div>
-              <div className="text-[10px] text-slate-400">纯本地 CLI 协作工作群</div>
+              <div className="text-sm font-bold tracking-tight text-[#2E221B]">Agent Manager</div>
+              <div className="text-[11px] text-[#7D6858]">温暖的本地 CLI 协作客厅</div>
             </div>
           </div>
         </div>
 
         {/* 主操作按钮组 */}
-        <div className="space-y-1.5 p-3">
+        <div className="space-y-2 p-3">
           <button
             onClick={() => setShowCreateRoom(true)}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-semibold text-white shadow-lg shadow-indigo-600/20 transition hover:bg-indigo-500"
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-3 py-2.5 text-xs font-semibold text-white shadow-md shadow-[#E07A48]/25 transition hover:opacity-95"
           >
             <MessageSquarePlus className="h-4 w-4" />
-            新建任务工作群
+            拉一个新任务群
           </button>
 
           <button
             onClick={() => setShowRegistry(true)}
-            className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-[#141926] px-3 py-2 text-xs text-slate-300 transition hover:border-slate-700 hover:text-white"
+            className="flex w-full items-center justify-between rounded-2xl border border-[#E5D9C9] bg-white/90 px-3 py-2 text-xs font-medium text-[#4A3A2E] shadow-2xs transition hover:border-[#D6C5B0] hover:bg-white"
           >
             <span className="flex items-center gap-2">
-              <Settings2 className="h-3.5 w-3.5 text-indigo-400" />
+              <Settings2 className="h-3.5 w-3.5 text-[#D96B38]" />
               管理本机 CLI
             </span>
-            <span className="rounded-md bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
-              {enabledAgents.length} 启用
+            <span className="rounded-lg bg-[#FFF0E3] px-1.5 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
+              {enabledAgents.length} 在家
             </span>
           </button>
 
           <div className="grid grid-cols-2 gap-1.5">
             <button
               onClick={() => setShowMemories(true)}
-              className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#141926] px-2.5 py-2 text-[11px] text-slate-300 transition hover:border-slate-700 hover:text-white"
+              className="flex items-center justify-between rounded-2xl border border-[#E5D9C9] bg-white/90 px-2.5 py-2 text-[11px] font-medium text-[#4A3A2E] transition hover:bg-white"
             >
               <span className="flex items-center gap-1.5">
-                <Brain className="h-3.5 w-3.5 text-violet-400" />
-                记忆库
+                <Brain className="h-3.5 w-3.5 text-[#7C5CE0]" />
+                记忆本
               </span>
-              <span className="text-[10px] text-slate-400">{memories.length}</span>
+              <span className="text-[10px] text-[#8C7767]">{memories.length}</span>
             </button>
             <button
               onClick={() => setShowRoutines(true)}
-              className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#141926] px-2.5 py-2 text-[11px] text-slate-300 transition hover:border-slate-700 hover:text-white"
+              className="flex items-center justify-between rounded-2xl border border-[#E5D9C9] bg-white/90 px-2.5 py-2 text-[11px] font-medium text-[#4A3A2E] transition hover:bg-white"
             >
               <span className="flex items-center gap-1.5">
-                <CalendarClock className="h-3.5 w-3.5 text-emerald-400" />
+                <CalendarClock className="h-3.5 w-3.5 text-[#35855E]" />
                 例行任务
               </span>
-              <span className="text-[10px] text-slate-400">
+              <span className="text-[10px] text-[#8C7767]">
                 {routines.filter((r) => r.enabled).length}
               </span>
             </button>
@@ -452,17 +453,17 @@ export function App() {
 
         {/* 任务群列表 */}
         <div className="flex-1 overflow-y-auto px-2.5 py-1">
-          <div className="mb-1.5 px-2 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
-            任务工作群 ({rooms.length})
+          <div className="mb-1.5 px-2 text-[10px] font-semibold tracking-wider text-[#8C7767] uppercase">
+            协作房间 ({rooms.length})
           </div>
           {rooms.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-800 px-3 py-6 text-center text-xs text-slate-500">
-              还没有任务群
+            <div className="rounded-2xl border border-dashed border-[#DCCEBC] bg-white/50 px-3 py-6 text-center text-xs text-[#8C7767]">
+              客厅还空着呢
               <br />
-              点击上方按钮拉群开工
+              点上方按钮招呼大家聊聊吧
             </div>
           ) : (
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               {rooms.map((room) => {
                 const selected = room.id === activeRoomId;
                 const st = STATUS_META[room.status];
@@ -470,24 +471,24 @@ export function App() {
                   <div
                     key={room.id}
                     onClick={() => setActiveRoomId(room.id)}
-                    className={`group flex cursor-pointer items-start justify-between rounded-xl px-3 py-2.5 transition ${
+                    className={`group flex cursor-pointer items-start justify-between rounded-2xl px-3 py-2.5 transition ${
                       selected
-                        ? 'bg-indigo-500/15 text-white ring-1 ring-indigo-500/30'
-                        : 'text-slate-300 hover:bg-slate-800/50'
+                        ? 'bg-white text-[#2E221B] shadow-[0_2px_10px_rgba(120,85,50,0.08)] ring-1 ring-[#F0C8A8]'
+                        : 'text-[#5A483B] hover:bg-white/60'
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium">{room.title}</div>
-                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-400">
+                      <div className="truncate text-xs font-semibold">{room.title}</div>
+                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[#8C7767]">
                         <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
                         <span>{st.label}</span>
                         {room.worktreeBranch && (
-                          <span className="rounded bg-emerald-500/15 px-1 text-[9px] text-emerald-300">
+                          <span className="rounded bg-[#E8F6EE] px-1 text-[9px] font-medium text-[#2F7A57]">
                             WT
                           </span>
                         )}
                         <span>·</span>
-                        <span>{room.memberIds.length} 成员</span>
+                        <span>{room.memberIds.length} 位成员</span>
                       </div>
                     </div>
                     <button
@@ -495,7 +496,7 @@ export function App() {
                         e.stopPropagation();
                         void handleDeleteRoom(room.id);
                       }}
-                      className="ml-1 rounded p-1 text-slate-500 opacity-0 hover:bg-rose-500/15 hover:text-rose-400 group-hover:opacity-100"
+                      className="ml-1 rounded-lg p-1 text-[#9E8B7C] opacity-0 hover:bg-[#FFF0F0] hover:text-[#C94B4B] group-hover:opacity-100"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -506,13 +507,13 @@ export function App() {
           )}
         </div>
 
-        {/* 左下角：已启用的 CLI 快速状态条（已隐藏的绝不显示） */}
-        <div className="border-t border-slate-800/80 p-3">
-          <div className="mb-2 flex items-center justify-between text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
-            <span>可用本机 CLI</span>
+        {/* 左下角：家中就位 CLI（专属品牌 Logo + 绿灯） */}
+        <div className="border-t border-[#E6DBCD] bg-[#EFE7DB]/70 p-3">
+          <div className="mb-2 flex items-center justify-between text-[10px] font-semibold tracking-wider text-[#8C7767] uppercase">
+            <span>在家的小伙伴</span>
             <button
               onClick={() => setShowRegistry(true)}
-              className="text-indigo-400 hover:text-indigo-300"
+              className="font-semibold text-[#C85A2B] hover:underline"
             >
               增删/隐藏
             </button>
@@ -521,72 +522,94 @@ export function App() {
             {enabledAgents.map((a) => (
               <span
                 key={a.id}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#141926] px-2 py-1 text-[11px] text-slate-300"
+                className="flex items-center gap-1.5 rounded-xl border border-[#E5D9C9] bg-white px-2 py-1 text-[11px] font-medium text-[#3A2B20] shadow-2xs"
                 title={a.command}
               >
+                <AgentAvatar agent={a} size="xs" />
+                <span>{a.name}</span>
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    a.detected ? 'bg-emerald-400' : 'bg-amber-400'
+                    a.detected ? 'bg-[#35855E]' : 'bg-[#E59235]'
                   }`}
                 />
-                {a.name}
               </span>
             ))}
           </div>
         </div>
       </aside>
 
-      {/* ==================== 中栏：群聊主舞台 ==================== */}
-      <main className="flex min-w-0 flex-1 flex-col bg-[#0b0e14]">
+      {/* ==================== 中栏：阳光奶白群聊客厅 ==================== */}
+      <main className="flex min-w-0 flex-1 flex-col bg-[#FCF9F4]">
         {!activeRoom ? (
           <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500/20 to-violet-600/20 ring-1 ring-indigo-500/30">
-              <Sparkles className="h-8 w-8 text-indigo-400" />
+            <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-gradient-to-br from-[#FFF0E3] to-[#FFE2C8] ring-1 ring-[#F4C9A8] shadow-sm">
+              <Coffee className="h-8 w-8 text-[#D46535]" />
             </div>
-            <h1 className="mt-5 text-xl font-semibold text-white">欢迎来到 Agent Manager (AM)</h1>
-            <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-400">
-              把电脑里已装的 Codex、Antigravity、Muse、Grok 或任意自定义 CLI 拉进同一个项目工作群：
+            <h1 className="mt-5 text-2xl font-bold tracking-tight text-[#2E221B]">
+              欢迎回到 Agent Manager 温暖客厅
+            </h1>
+            <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-[#6E5B4D]">
+              把电脑里的好帮手们拉到同一张阳光圆桌旁：
               <br />
-              自动注入长期记忆 → 协商分工 → 你拍板确认 → 隔离分支交付 & 统计用量。
+              说说你的想法 → 大家看看各自特长商量谁干哪一环 → 你点头拍板 → 一起把事儿做得漂漂亮亮。
             </p>
-            <div className="mt-6 flex flex-wrap justify-center gap-3">
+
+            {/* 展示已在家就位的小伙伴 Logo */}
+            {enabledAgents.length > 0 && (
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+                {enabledAgents.map((a) => (
+                  <div
+                    key={a.id}
+                    className="flex items-center gap-2 rounded-2xl border border-[#EAE0D3] bg-white px-3.5 py-2 shadow-xs"
+                  >
+                    <AgentAvatar agent={a} size="sm" />
+                    <div className="text-left">
+                      <div className="text-xs font-semibold text-[#2E221B]">{a.name}</div>
+                      <div className="text-[10px] text-[#8C7767]">{a.capabilities.strengths[0] ?? '就绪'}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-7 flex flex-wrap justify-center gap-3">
               <button
                 onClick={() => setShowCreateRoom(true)}
-                className="flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-500"
+                className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-6 py-2.5 text-sm font-semibold text-white shadow-md shadow-[#E07A48]/25 hover:opacity-95"
               >
-                <MessageSquarePlus className="h-4 w-4" /> 新建第一个任务群
+                <MessageSquarePlus className="h-4 w-4" /> 拉起第一个协作群
               </button>
               <button
                 onClick={() => setShowRegistry(true)}
-                className="flex items-center gap-2 rounded-xl border border-slate-700 bg-[#141926] px-4 py-2.5 text-sm text-slate-200 hover:bg-slate-800"
+                className="flex items-center gap-2 rounded-2xl border border-[#DFD2C1] bg-white px-4 py-2.5 text-sm font-medium text-[#4A3A2E] hover:bg-[#F5EFE6]"
               >
-                <Settings2 className="h-4 w-4" /> 管理本机 CLI ({enabledAgents.length})
+                <Settings2 className="h-4 w-4 text-[#D96B38]" /> 管理成员 ({enabledAgents.length})
               </button>
             </div>
           </div>
         ) : (
           <>
-            {/* 顶部群 Header + 4阶段进度条 */}
-            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-[#0f131d]/90 px-5 py-3">
+            {/* 顶部群 Header */}
+            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EAE0D3] bg-white/85 px-5 py-3 backdrop-blur-xs">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="truncate text-sm font-semibold text-white">{activeRoom.title}</h2>
+                  <h2 className="truncate text-sm font-bold text-[#2E221B]">{activeRoom.title}</h2>
                   <span
-                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                       STATUS_META[activeRoom.status].badge
                     }`}
                   >
                     {STATUS_META[activeRoom.status].label}
                   </span>
                   {activeRoom.worktreeBranch && (
-                    <span className="flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                    <span className="flex items-center gap-1 rounded-full bg-[#EAF8F1] px-2 py-0.5 font-mono text-[10px] font-medium text-[#2F7A57]">
                       <GitBranch className="h-3 w-3" />
                       {activeRoom.worktreeBranch}
                     </span>
                   )}
                 </div>
-                {activeRoom.workspaceDir && (
-                  <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
+                {activeRoom.workspaceDir && activeRoom.workspaceDir !== '/' && (
+                  <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[#8C7767]">
                     <FolderOpen className="h-3 w-3" />
                     <span className="truncate font-mono">
                       {activeRoom.worktreePath || activeRoom.workspaceDir}
@@ -596,14 +619,16 @@ export function App() {
               </div>
 
               <div className="flex items-center gap-2">
-                <div className="hidden items-center gap-1 rounded-xl border border-slate-800 bg-[#0b0e14] px-2 py-1 text-[11px] xl:flex">
+                <div className="hidden items-center gap-1 rounded-2xl border border-[#EAE0D3] bg-[#FAF5EC] px-2 py-1 text-[11px] xl:flex">
                   {PHASE_STEPS.map((p) => {
                     const active = p.key.includes(activeRoom.status);
                     return (
                       <span
                         key={p.label}
-                        className={`rounded-lg px-2 py-0.5 ${
-                          active ? 'bg-indigo-500/25 font-medium text-indigo-300' : 'text-slate-500'
+                        className={`rounded-xl px-2.5 py-0.5 transition ${
+                          active
+                            ? 'bg-[#FFE8D6] font-semibold text-[#BF5322]'
+                            : 'text-[#9B8778]'
                         }`}
                       >
                         {p.label}
@@ -615,7 +640,7 @@ export function App() {
                 {(activeRoom.status === 'negotiating' || activeRoom.status === 'executing') && (
                   <button
                     onClick={() => void api.pauseRoom(activeRoom.id)}
-                    className="flex items-center gap-1 rounded-lg border border-orange-500/30 bg-orange-500/15 px-3 py-1.5 text-xs font-medium text-orange-300 hover:bg-orange-500/25"
+                    className="flex items-center gap-1 rounded-xl border border-[#F3C8A8] bg-[#FFF4EB] px-3 py-1.5 text-xs font-semibold text-[#C85A2B] hover:bg-[#FFE8D6]"
                   >
                     <Pause className="h-3.5 w-3.5" /> 暂停
                   </button>
@@ -624,7 +649,7 @@ export function App() {
                 {activeRoom.status === 'paused' && (
                   <button
                     onClick={() => void api.resumeRoom(activeRoom.id)}
-                    className="flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+                    className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#3F8E68] to-[#2F7A57] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-95"
                   >
                     <Play className="h-3.5 w-3.5" /> 继续执行
                   </button>
@@ -635,9 +660,9 @@ export function App() {
                   activeRoom.status === 'completed') && (
                   <button
                     onClick={() => void api.negotiateRoom(activeRoom.id)}
-                    className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+                    className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-3 py-1.5 text-xs font-medium text-[#4A3A2E] hover:bg-[#F5EFE6]"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" /> 重新协商分工
+                    <RefreshCw className="h-3.5 w-3.5" /> 重新商量分工
                   </button>
                 )}
               </div>
@@ -647,7 +672,6 @@ export function App() {
             <div className="flex-1 overflow-y-auto px-5 py-4">
               <div className="mx-auto max-w-4xl space-y-4">
                 {messages.map((msg) => {
-                  // 1. 交互式分工拍板卡片
                   if (msg.kind === 'plan_card' && msg.metadata?.plan) {
                     const cardPlan = msg.metadata.plan as CollaborationPlan;
                     const isLatestPending =
@@ -666,7 +690,6 @@ export function App() {
                     );
                   }
 
-                  // 2. 任务完结自动播报的 CLI 用量统计卡
                   if (msg.kind === 'usage_card' && msg.metadata?.usage) {
                     return (
                       <UsageSummaryCard
@@ -678,19 +701,18 @@ export function App() {
                     );
                   }
 
-                  // 3. 系统状态与步骤启动横幅
                   if (msg.senderType === 'system') {
                     const isErr = msg.kind === 'error';
                     const isStepStart = msg.kind === 'step_start';
                     return (
                       <div
                         key={msg.id}
-                        className={`rounded-xl border px-4 py-2.5 text-xs ${
+                        className={`rounded-2xl border px-4 py-2.5 text-xs ${
                           isErr
-                            ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                            ? 'border-[#F3C2C2] bg-[#FFF3F3] text-[#B83B3B]'
                             : isStepStart
-                              ? 'border-emerald-500/25 bg-emerald-500/8 text-emerald-200'
-                              : 'border-slate-800/80 bg-[#121622] text-slate-300'
+                              ? 'border-[#BCE2CE] bg-[#EFFAF4] text-[#266B4C]'
+                              : 'border-[#EAE0D3] bg-[#F6F0E6] text-[#665345]'
                         }`}
                       >
                         <div className="am-markdown">
@@ -700,12 +722,11 @@ export function App() {
                     );
                   }
 
-                  // 4. 用户发言
                   if (msg.senderType === 'user') {
                     return (
                       <div key={msg.id} className="flex justify-end">
-                        <div className="max-w-[82%] rounded-2xl rounded-tr-sm border border-indigo-500/30 bg-indigo-600/20 px-4 py-3 text-sm text-slate-100">
-                          <div className="mb-1 flex items-center justify-end gap-2 text-[11px] text-indigo-300">
+                        <div className="max-w-[82%] rounded-3xl rounded-tr-md border border-[#F4C9A8] bg-[#FFF0E3] px-4 py-3 text-sm text-[#3B281B] shadow-[0_2px_10px_rgba(200,110,50,0.08)]">
+                          <div className="mb-1 flex items-center justify-end gap-2 text-[11px] text-[#C05A2B]">
                             <span className="font-semibold">{msg.senderName}</span>
                           </div>
                           <div className="am-markdown">
@@ -716,30 +737,32 @@ export function App() {
                     );
                   }
 
-                  // 5. Agent 发言
                   const agent = agentById.get(msg.senderId);
                   const isThinkingOpen = Boolean(expandedThinking[msg.id]);
+                  const isErrBubble = msg.kind === 'error';
                   const isStreamingEmpty =
                     !msg.content &&
+                    !isErrBubble &&
                     (activeRoom.status === 'negotiating' || activeRoom.status === 'executing');
 
                   return (
                     <div key={msg.id} className="flex items-start gap-3">
+                      <AgentAvatar agent={agent} nameFallback={msg.senderName} size="md" />
                       <div
-                        className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white shadow"
-                        style={{ backgroundColor: agent?.avatarColor ?? '#6366f1' }}
+                        className={`min-w-0 flex-1 rounded-3xl rounded-tl-md border px-4 py-3 shadow-[0_2px_10px_rgba(120,85,50,0.05)] ${
+                          isErrBubble
+                            ? 'border-[#F3C8C8] bg-[#FFF6F6]'
+                            : 'border-[#EAE0D3] bg-white'
+                        }`}
                       >
-                        {agent?.icon ?? msg.senderName.slice(0, 2).toUpperCase()}
-                      </div>
-                      <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-slate-800/90 bg-[#131826] px-4 py-3">
                         <div className="mb-1.5 flex flex-wrap items-center gap-2">
-                          <span className="text-xs font-semibold text-white">{msg.senderName}</span>
+                          <span className="text-xs font-bold text-[#2E221B]">{msg.senderName}</span>
                           {msg.roleBadge && (
-                            <span className="rounded-md bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
+                            <span className="rounded-lg bg-[#FFF0E3] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
                               {msg.roleBadge}
                             </span>
                           )}
-                          <span className="text-[10px] text-slate-500">
+                          <span className="text-[10px] text-[#A28F80]">
                             {new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
                               hour: '2-digit',
                               minute: '2-digit',
@@ -749,7 +772,7 @@ export function App() {
                         </div>
 
                         {msg.thinking && (
-                          <div className="mb-2.5 overflow-hidden rounded-lg border border-slate-800 bg-[#0c101a]">
+                          <div className="mb-2.5 overflow-hidden rounded-xl border border-[#EDE2D3] bg-[#FAF6F0]">
                             <button
                               onClick={() =>
                                 setExpandedThinking((prev) => ({
@@ -757,7 +780,7 @@ export function App() {
                                   [msg.id]: !prev[msg.id],
                                 }))
                               }
-                              className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] text-slate-400 hover:text-slate-200"
+                              className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] font-medium text-[#7A6555] hover:text-[#2E221B]"
                             >
                               {isThinkingOpen ? (
                                 <ChevronDown className="h-3.5 w-3.5" />
@@ -767,7 +790,7 @@ export function App() {
                               思考与工具执行过程
                             </button>
                             {isThinkingOpen && (
-                              <pre className="max-h-56 overflow-y-auto border-t border-slate-800/80 px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-slate-400">
+                              <pre className="max-h-56 overflow-y-auto border-t border-[#EDE2D3] px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-[#6E5B4D]">
                                 {msg.thinking}
                               </pre>
                             )}
@@ -775,12 +798,12 @@ export function App() {
                         )}
 
                         {isStreamingEmpty ? (
-                          <div className="flex items-center gap-2 text-xs text-slate-400">
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
-                            正在思考并组织回复…
+                          <div className="flex items-center gap-2 text-xs text-[#8C7767]">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E07A48]" />
+                            正在认真思考并组织回复…
                           </div>
                         ) : (
-                          <div className="am-markdown">
+                          <div className={`am-markdown ${isErrBubble ? 'text-[#B83B3B]' : ''}`}>
                             <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
                           </div>
                         )}
@@ -793,17 +816,17 @@ export function App() {
             </div>
 
             {/* 底部群聊输入框 */}
-            <div className="border-t border-slate-800/80 bg-[#0e121b] px-5 py-3">
+            <div className="border-t border-[#EAE0D3] bg-white/90 px-5 py-3">
               <div className="mx-auto max-w-4xl">
-                <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                  <span>定向提问：</span>
+                <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[#7A6555]">
+                  <span>呼叫某位成员：</span>
                   {activeMembers.map((m) => (
                     <button
                       key={m.id}
                       onClick={() => insertMention(m.slug)}
-                      className="rounded-md border border-slate-800 bg-[#151a27] px-2 py-0.5 font-mono text-slate-300 transition hover:border-indigo-500/50 hover:text-indigo-300"
+                      className="flex items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2 py-0.5 font-mono text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3] hover:text-[#C85A2B]"
                     >
-                      @{m.slug}
+                      <AgentAvatar agent={m} size="xs" />@{m.slug}
                     </button>
                   ))}
                 </div>
@@ -819,14 +842,14 @@ export function App() {
                         void handleSend(false);
                       }
                     }}
-                    placeholder="在群里发消息（用 @codex / @antigravity 可定向让某成员回应，Shift+Enter 换行）…"
-                    className="flex-1 resize-none rounded-xl border border-slate-700/80 bg-[#141926] px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                    placeholder="在群里说话吧（用 @codex / @antigravity 可定向让某位成员回复，Shift+Enter 换行）…"
+                    className="flex-1 resize-none rounded-2xl border border-[#E2D6C7] bg-[#FCF9F4] px-3.5 py-2.5 text-sm text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:bg-white focus:outline-none"
                   />
                   {activeRoom.status === 'pending_approval' && (
                     <button
                       onClick={() => void handleSend(true)}
                       disabled={!inputText.trim()}
-                      className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2.5 text-xs font-medium text-amber-300 hover:bg-amber-500/25 disabled:opacity-40"
+                      className="rounded-2xl border border-[#F2C98A] bg-[#FEF5E2] px-3.5 py-2.5 text-xs font-semibold text-[#B86A14] hover:bg-[#FDEBC7] disabled:opacity-40"
                     >
                       按意见重议
                     </button>
@@ -834,7 +857,7 @@ export function App() {
                   <button
                     onClick={() => void handleSend(false)}
                     disabled={!inputText.trim()}
-                    className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+                    className="flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-40"
                   >
                     <Send className="h-3.5 w-3.5" /> 发送
                   </button>
@@ -845,45 +868,45 @@ export function App() {
         )}
       </main>
 
-      {/* ==================== 右栏：流程 / 产物 / Git Diff / CLI 用量 ==================== */}
-      <aside className="hidden w-84 shrink-0 flex-col border-l border-slate-800/80 bg-[#0d1018] lg:flex">
-        <div className="grid grid-cols-4 gap-1 border-b border-slate-800/80 p-2 text-[11px]">
+      {/* ==================== 右栏：温暖信息侧板 ==================== */}
+      <aside className="hidden w-84 shrink-0 flex-col border-l border-[#E6DBCD] bg-[#F4EDE2] lg:flex">
+        <div className="grid grid-cols-4 gap-1 border-b border-[#E6DBCD] p-2 text-[11px]">
           <button
             onClick={() => setRightTab('workflow')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 font-medium transition ${
+            className={`flex items-center justify-center gap-1 rounded-xl py-1.5 font-medium transition ${
               rightTab === 'workflow'
-                ? 'bg-indigo-500/20 text-indigo-300'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-white text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
+                : 'text-[#7A6555] hover:bg-white/60'
             }`}
           >
             <Layers className="h-3 w-3" /> 流程
           </button>
           <button
             onClick={() => setRightTab('artifacts')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 font-medium transition ${
+            className={`flex items-center justify-center gap-1 rounded-xl py-1.5 font-medium transition ${
               rightTab === 'artifacts'
-                ? 'bg-indigo-500/20 text-indigo-300'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-white text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
+                : 'text-[#7A6555] hover:bg-white/60'
             }`}
           >
             <FileText className="h-3 w-3" /> 产物({artifacts.length})
           </button>
           <button
             onClick={() => setRightTab('git')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 font-medium transition ${
+            className={`flex items-center justify-center gap-1 rounded-xl py-1.5 font-medium transition ${
               rightTab === 'git'
-                ? 'bg-indigo-500/20 text-indigo-300'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-white text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
+                : 'text-[#7A6555] hover:bg-white/60'
             }`}
           >
             <GitBranch className="h-3 w-3" /> Git
           </button>
           <button
             onClick={() => setRightTab('usage')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 font-medium transition ${
+            className={`flex items-center justify-center gap-1 rounded-xl py-1.5 font-medium transition ${
               rightTab === 'usage'
-                ? 'bg-indigo-500/20 text-indigo-300'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-white text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
+                : 'text-[#7A6555] hover:bg-white/60'
             }`}
           >
             <BarChart3 className="h-3 w-3" /> 用量
@@ -892,12 +915,12 @@ export function App() {
 
         <div className="flex-1 overflow-y-auto p-3.5">
           {!activeRoom && rightTab !== 'usage' ? (
-            <div className="py-12 text-center text-xs text-slate-500">选择或新建任务群查看协作进度</div>
+            <div className="py-12 text-center text-xs text-[#8C7767]">选择或拉起一个任务群查看协作进度</div>
           ) : rightTab === 'workflow' && activeRoom ? (
             <div className="space-y-5">
               <div>
-                <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
-                  <Users className="h-3.5 w-3.5" /> 本任务群成员 ({activeMembers.length})
+                <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[#8C7767] uppercase">
+                  <Users className="h-3.5 w-3.5" /> 入座成员 ({activeMembers.length})
                 </div>
                 <div className="space-y-2">
                   {activeMembers.map((m) => {
@@ -905,21 +928,16 @@ export function App() {
                     return (
                       <div
                         key={m.id}
-                        className="rounded-xl border border-slate-800/90 bg-[#131826] p-2.5 text-xs"
+                        className="rounded-2xl border border-[#EAE0D3] bg-white p-3 text-xs shadow-2xs"
                       >
                         <div className="flex items-center gap-2">
-                          <div
-                            className="flex h-6 w-6 items-center justify-center rounded-md text-[10px] font-bold text-white"
-                            style={{ backgroundColor: m.avatarColor }}
-                          >
-                            {m.icon}
-                          </div>
-                          <span className="font-medium text-white">{m.name}</span>
-                          <span className="ml-auto rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                          <AgentAvatar agent={m} size="sm" />
+                          <span className="font-semibold text-[#2E221B]">{m.name}</span>
+                          <span className="ml-auto rounded-lg bg-[#FFF0E3] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
                             {role ? role.roleTitle : '待商定角色'}
                           </span>
                         </div>
-                        <p className="mt-1.5 text-[11px] text-slate-400">
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-[#6E5B4D]">
                           {role ? role.responsibilities : m.capabilities.summary}
                         </p>
                       </div>
@@ -929,12 +947,12 @@ export function App() {
               </div>
 
               <div>
-                <div className="mb-2 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
-                  执行流程进度
+                <div className="mb-2 text-[11px] font-semibold tracking-wider text-[#8C7767] uppercase">
+                  协作进度
                 </div>
                 {!activeRoom.plan ? (
-                  <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-xs text-slate-500">
-                    协商完成后将在此展示每个环节的推进状态
+                  <div className="rounded-2xl border border-dashed border-[#DFD2C1] bg-white/70 p-4 text-center text-xs text-[#8C7767]">
+                    大家商量完分工后，这里会展示每一步的推进进度
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -943,32 +961,32 @@ export function App() {
                       return (
                         <div
                           key={s.id}
-                          className={`rounded-xl border p-2.5 text-xs ${
+                          className={`rounded-2xl border p-3 text-xs ${
                             s.status === 'running'
-                              ? 'border-emerald-500/40 bg-emerald-500/10'
+                              ? 'border-[#9AD4B8] bg-[#EFFAF4]'
                               : s.status === 'done'
-                                ? 'border-slate-800 bg-[#111622]'
-                                : 'border-slate-800/70 bg-[#10141f]'
+                                ? 'border-[#EAE0D3] bg-white'
+                                : 'border-[#EAE0D3]/80 bg-white/75'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-medium text-white">
+                            <span className="font-semibold text-[#2E221B]">
                               {s.order}. {s.title}
                             </span>
                             {s.status === 'running' && (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#35855E]" />
                             )}
                             {s.status === 'done' && (
-                              <CheckCircle2 className="h-3.5 w-3.5 text-teal-400" />
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[#35855E]" />
                             )}
                             {s.status === 'pending' && (
-                              <span className="text-[10px] text-slate-500">待开始</span>
+                              <span className="text-[10px] text-[#9E8B7C]">待开始</span>
                             )}
                           </div>
-                          <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                          <div className="mt-1.5 flex items-center justify-between text-[11px] text-[#6E5B4D]">
                             <span>负责人：{assignee?.name ?? '未知'}</span>
                             {s.reviewerAgentId && (
-                              <span className="text-purple-300">
+                              <span className="font-medium text-[#6C5CE7]">
                                 审：{agentById.get(s.reviewerAgentId)?.name}
                               </span>
                             )}
@@ -986,31 +1004,31 @@ export function App() {
                 <div className="flex items-center justify-between">
                   <button
                     onClick={() => setSelectedArtifact(null)}
-                    className="text-xs text-indigo-400 hover:text-indigo-300"
+                    className="text-xs font-medium text-[#C85A2B] hover:underline"
                   >
                     ← 返回产物列表
                   </button>
                   <button
                     onClick={() => void copyText(selectedArtifact.id, selectedArtifact.content)}
-                    className="flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                    className="flex items-center gap-1 rounded-xl border border-[#DFD2C1] bg-white px-2.5 py-1 text-[11px] text-[#4A3A2E] hover:bg-[#FAF5EC]"
                   >
                     <Copy className="h-3 w-3" />
                     {copiedId === selectedArtifact.id ? '已复制' : '复制全文'}
                   </button>
                 </div>
-                <div className="rounded-xl border border-slate-800 bg-[#131826] p-3">
-                  <div className="text-xs font-semibold text-white">{selectedArtifact.title}</div>
-                  <div className="mt-0.5 text-[10px] text-slate-400">
+                <div className="rounded-2xl border border-[#EAE0D3] bg-white p-3.5 shadow-xs">
+                  <div className="text-xs font-bold text-[#2E221B]">{selectedArtifact.title}</div>
+                  <div className="mt-0.5 text-[10px] text-[#8C7767]">
                     作者：{selectedArtifact.authorName}
                   </div>
-                  <div className="am-markdown mt-3 border-t border-slate-800 pt-3 text-xs">
+                  <div className="am-markdown mt-3 border-t border-[#EFE4D6] pt-3 text-xs">
                     <Markdown remarkPlugins={[remarkGfm]}>{selectedArtifact.content}</Markdown>
                   </div>
                 </div>
               </div>
             ) : artifacts.length === 0 ? (
-              <div className="py-12 text-center text-xs text-slate-500">
-                分工方案与各步骤交付物会自动沉淀在这里
+              <div className="py-12 text-center text-xs text-[#8C7767]">
+                分工方案与各步骤交付成果会自动收藏在这里
               </div>
             ) : (
               <div className="space-y-2">
@@ -1018,16 +1036,16 @@ export function App() {
                   <button
                     key={a.id}
                     onClick={() => setSelectedArtifact(a)}
-                    className="w-full rounded-xl border border-slate-800 bg-[#131826] p-3 text-left transition hover:border-indigo-500/40"
+                    className="w-full rounded-2xl border border-[#EAE0D3] bg-white p-3 text-left shadow-2xs transition hover:border-[#E07A48]"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="truncate text-xs font-medium text-white">{a.title}</span>
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-400">
+                      <span className="truncate text-xs font-semibold text-[#2E221B]">{a.title}</span>
+                      <span className="rounded-md bg-[#F4ECE0] px-1.5 py-0.5 text-[10px] font-medium uppercase text-[#7A6555]">
                         {a.kind}
                       </span>
                     </div>
-                    <div className="mt-1 text-[11px] text-slate-400">作者：{a.authorName}</div>
-                    <p className="mt-1 line-clamp-2 text-[11px] text-slate-500">{a.content}</p>
+                    <div className="mt-1 text-[11px] text-[#8C7767]">作者：{a.authorName}</div>
+                    <p className="mt-1 line-clamp-2 text-[11px] text-[#6E5B4D]">{a.content}</p>
                   </button>
                 ))}
               </div>
@@ -1035,42 +1053,42 @@ export function App() {
           ) : rightTab === 'git' && activeRoom ? (
             <div className="space-y-3 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-300">Git 工作区与 Diff</span>
+                <span className="font-semibold text-[#4A3A2E]">Git 工作区与 Diff</span>
                 <button
                   onClick={() => void refreshGit(activeRoom.id)}
                   disabled={gitLoading}
-                  className="flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
+                  className="flex items-center gap-1 rounded-xl border border-[#DFD2C1] bg-white px-2.5 py-1 text-[11px] text-[#4A3A2E] hover:bg-[#FAF5EC]"
                 >
                   <RefreshCw className={`h-3 w-3 ${gitLoading ? 'animate-spin' : ''}`} /> 刷新
                 </button>
               </div>
 
               {gitNotice && (
-                <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-[11px] text-indigo-200">
+                <div className="rounded-2xl border border-[#F0C8A8] bg-[#FFF4EB] px-3 py-2 text-[11px] text-[#BF5322]">
                   {gitNotice}
                 </div>
               )}
 
               {!gitStatus || !gitStatus.isGitRepo ? (
-                <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-slate-500">
-                  当前任务群未绑定 Git 仓库目录
+                <div className="rounded-2xl border border-dashed border-[#DFD2C1] bg-white/70 p-4 text-center text-[#8C7767]">
+                  当前任务群未绑定 Git 代码仓库
                 </div>
               ) : (
                 <>
-                  <div className="rounded-xl border border-slate-800 bg-[#131826] p-3 space-y-1.5">
+                  <div className="space-y-1.5 rounded-2xl border border-[#EAE0D3] bg-white p-3 shadow-2xs">
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-400">当前分支</span>
-                      <span className="font-mono font-medium text-emerald-300">{gitStatus.branch}</span>
+                      <span className="text-[#8C7767]">当前分支</span>
+                      <span className="font-mono font-semibold text-[#2F7A57]">{gitStatus.branch}</span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-400">隔离模式</span>
-                      <span className="text-slate-200">
+                      <span className="text-[#8C7767]">隔离模式</span>
+                      <span className="text-[#3A2B20]">
                         {gitStatus.usingWorktree ? `独立 Worktree (基于 ${gitStatus.baseBranch})` : '直连原工作区'}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-400">变更文件 / 领先提交</span>
-                      <span className="font-mono text-slate-200">
+                      <span className="text-[#8C7767]">变更 / 领先提交</span>
+                      <span className="font-mono text-[#3A2B20]">
                         {gitStatus.changedFiles.length} 个 / {gitStatus.aheadCommits} commits
                       </span>
                     </div>
@@ -1079,7 +1097,7 @@ export function App() {
                       <button
                         disabled={gitLoading}
                         onClick={() => void handleMergeWorktree()}
-                        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#3F8E68] to-[#2F7A57] px-3 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50"
                       >
                         <GitMerge className="h-3.5 w-3.5" />
                         一键提交并合并回 {gitStatus.baseBranch}
@@ -1088,13 +1106,13 @@ export function App() {
                   </div>
 
                   {gitStatus.changedFiles.length > 0 && (
-                    <div className="rounded-xl border border-slate-800 bg-[#131826] p-3">
-                      <div className="mb-1.5 text-[11px] font-medium text-slate-400">变更文件列表</div>
+                    <div className="rounded-2xl border border-[#EAE0D3] bg-white p-3">
+                      <div className="mb-1.5 text-[11px] font-semibold text-[#6E5B4D]">变更文件列表</div>
                       <div className="space-y-1 font-mono text-[11px]">
                         {gitStatus.changedFiles.map((f) => (
                           <div key={`${f.status}-${f.path}`} className="flex items-center gap-2 truncate">
-                            <span className="w-5 shrink-0 text-amber-400">{f.status}</span>
-                            <span className="truncate text-slate-200">{f.path}</span>
+                            <span className="w-5 shrink-0 font-bold text-[#D9822B]">{f.status}</span>
+                            <span className="truncate text-[#3A2B20]">{f.path}</span>
                           </div>
                         ))}
                       </div>
@@ -1102,20 +1120,20 @@ export function App() {
                   )}
 
                   {gitStatus.diffText ? (
-                    <div className="rounded-xl border border-slate-800 bg-[#090c12] p-2.5">
-                      <div className="mb-1.5 text-[10px] font-medium text-slate-400">Diff 预览</div>
+                    <div className="rounded-2xl border border-[#EAE0D3] bg-white p-2.5">
+                      <div className="mb-1.5 text-[10px] font-semibold text-[#8C7767]">Diff 预览</div>
                       <pre className="max-h-96 overflow-auto font-mono text-[10px] leading-relaxed">
                         {gitStatus.diffText.split('\n').map((line, i) => (
                           <div
                             key={i}
                             className={
                               line.startsWith('+') && !line.startsWith('+++')
-                                ? 'bg-emerald-500/10 text-emerald-300'
+                                ? 'bg-[#E9F9F0] text-[#1F6E48]'
                                 : line.startsWith('-') && !line.startsWith('---')
-                                  ? 'bg-rose-500/10 text-rose-300'
+                                  ? 'bg-[#FFF0F0] text-[#B83B3B]'
                                   : line.startsWith('@@')
-                                    ? 'text-sky-400'
-                                    : 'text-slate-400'
+                                    ? 'text-[#256699]'
+                                    : 'text-[#6E5B4D]'
                             }
                           >
                             {line}
@@ -1124,7 +1142,7 @@ export function App() {
                       </pre>
                     </div>
                   ) : (
-                    <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-slate-500">
+                    <div className="rounded-2xl border border-dashed border-[#DFD2C1] bg-white/70 p-4 text-center text-[#8C7767]">
                       工作区目前干净，尚无代码 Diff
                     </div>
                   )}

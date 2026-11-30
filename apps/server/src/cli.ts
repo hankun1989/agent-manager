@@ -2,7 +2,9 @@
 import path from 'node:path';
 import { createServer } from './index.js';
 
-const port = Number(process.env.AM_PORT ?? 4310);
+const portArgIdx = process.argv.indexOf('--port');
+const cliPort = portArgIdx !== -1 ? Number(process.argv[portArgIdx + 1]) : NaN;
+const port = Number.isFinite(cliPort) ? cliPort : Number(process.env.AM_PORT ?? 4310);
 const host = process.env.AM_HOST ?? '127.0.0.1';
 
 createServer()

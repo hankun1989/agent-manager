@@ -211,7 +211,7 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     name: 'Agent Manager (AM)',
     version: '0.2.0',
     dataDir: db.dataDir,
-    defaultWorkspaceDir: process.cwd(),
+    defaultWorkspaceDir: process.cwd() === '/' ? '' : process.cwd(),
   }));
 
   // ==================== WebSocket 实时事件流 ====================

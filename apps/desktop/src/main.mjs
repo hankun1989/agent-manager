@@ -55,7 +55,7 @@ function createWindow() {
     height: 920,
     minWidth: 1024,
     minHeight: 680,
-    backgroundColor: '#0b0e14',
+    backgroundColor: '#FAF6F0',
     title: 'Agent Manager (AM)',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 14, y: 14 },

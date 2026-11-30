@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api';
+import { AgentAvatar } from './AgentAvatar';
 
 interface Props {
   agents: AgentConfig[];
@@ -32,7 +33,7 @@ const EMPTY_FORM: UpsertAgentInput = {
   outputParser: 'plain_text',
   readOnlyArgs: [],
   writeArgs: [],
-  avatarColor: '#6366f1',
+  avatarColor: '#E07A48',
   icon: '',
   enabled: true,
   capabilities: {
@@ -54,12 +55,10 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // 自动扫描结果
   const [candidates, setCandidates] = useState<DiscoveredCliCandidate[]>([]);
   const [adaptersDir, setAdaptersDir] = useState('~/.am/adapters');
   const [scanning, setScanning] = useState(false);
 
-  // 「AI 帮配 AI」向导状态
   const [helperAgentId, setHelperAgentId] = useState<string>(
     agents.find((a) => a.enabled && a.detected)?.id ?? agents[0]?.id ?? '',
   );
@@ -142,10 +141,7 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
     setBusy(true);
     setNotice(null);
     try {
-      const parsedArgs = argsText
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean);
+      const parsedArgs = argsText.trim().split(/\s+/).filter(Boolean);
       const parsedStrengths = strengthsText
         .split(/[,，、]/)
         .map((s) => s.trim())
@@ -242,51 +238,55 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
       setCandidates((prev) =>
         prev.map((c) => (c.slug === cand.slug ? { ...c, alreadyRegistered: true } : c)),
       );
-      setNotice({ type: 'ok', text: `已将 ${cand.name} 加入你的工作台` });
+      setNotice({ type: 'ok', text: `已将 ${cand.name} 加入家庭成员花名册` });
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : String(err) });
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700/60 bg-[#111520] shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2F241D]/35 backdrop-blur-xs p-4">
+      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-[#E6DBCD] bg-[#FCF9F4] shadow-[0_24px_60px_rgba(80,55,30,0.18)]">
         {/* 顶栏 */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
+        <div className="flex items-center justify-between border-b border-[#EAE0D3] bg-[#F5EFE5] px-6 py-4">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-              <Terminal className="h-4 w-4 text-indigo-400" />
-              本机 CLI / ACP 成员管理中心
+            <h2 className="flex items-center gap-2 text-base font-semibold text-[#2E221B]">
+              <Terminal className="h-4 w-4 text-[#D96B38]" />
+              家庭成员管理 · 本机 CLI / ACP 花名册
             </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              100% 纯本机 CLI 驱动，零 API 账单；不用的随时隐藏或删除，新工具可手工或让 AI 帮你配
+            <p className="mt-0.5 text-xs text-[#7A6555]">
+              100% 纯本机 CLI 驱动，零 API 账单；不用的随时隐藏或删除，新成员可手工或让 AI 帮你配
             </p>
           </div>
           <button
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+            className="rounded-xl p-1.5 text-[#7A6555] hover:bg-[#EAE0D3] hover:text-[#2E221B]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* 导航 Tab */}
-        <div className="flex items-center gap-2 border-b border-slate-800 bg-[#0d111a] px-6 py-2.5 text-sm">
+        <div className="flex items-center gap-2 border-b border-[#EAE0D3] bg-[#FAF5EC] px-6 py-2.5 text-sm">
           <button
             onClick={() => {
               setTab('list');
               resetForm();
             }}
-            className={`rounded-lg px-3 py-1.5 font-medium transition ${
-              tab === 'list' ? 'bg-indigo-500/20 text-indigo-300' : 'text-slate-400 hover:text-slate-200'
+            className={`rounded-xl px-3.5 py-1.5 font-medium transition ${
+              tab === 'list'
+                ? 'bg-[#FFF0E3] text-[#C85A2B] shadow-xs ring-1 ring-[#F4C9A8]'
+                : 'text-[#7A6555] hover:bg-[#EFE6D8] hover:text-[#2E221B]'
             }`}
           >
-            花名册 ({agents.length})
+            成员花名册 ({agents.length})
           </button>
           <button
             onClick={() => setTab('add')}
-            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
-              tab === 'add' ? 'bg-indigo-500/20 text-indigo-300' : 'text-slate-400 hover:text-slate-200'
+            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 font-medium transition ${
+              tab === 'add'
+                ? 'bg-[#FFF0E3] text-[#C85A2B] shadow-xs ring-1 ring-[#F4C9A8]'
+                : 'text-[#7A6555] hover:bg-[#EFE6D8] hover:text-[#2E221B]'
             }`}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -297,8 +297,10 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
               setTab('discover');
               void handleDiscover();
             }}
-            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
-              tab === 'discover' ? 'bg-indigo-500/20 text-indigo-300' : 'text-slate-400 hover:text-slate-200'
+            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 font-medium transition ${
+              tab === 'discover'
+                ? 'bg-[#FFF0E3] text-[#C85A2B] shadow-xs ring-1 ring-[#F4C9A8]'
+                : 'text-[#7A6555] hover:bg-[#EFE6D8] hover:text-[#2E221B]'
             }`}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
@@ -309,10 +311,10 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
         {/* 反馈条 */}
         {notice && (
           <div
-            className={`mx-6 mt-3 flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs ${
+            className={`mx-6 mt-3 flex items-center gap-2 rounded-2xl border px-3.5 py-2.5 text-xs ${
               notice.type === 'ok'
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                ? 'border-[#BCE2CE] bg-[#EFFAF4] text-[#266B4C]'
+                : 'border-[#F3C2C2] bg-[#FFF2F2] text-[#B83B3B]'
             }`}
           >
             {notice.type === 'ok' ? (
@@ -329,66 +331,61 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
           {tab === 'list' && (
             <div className="space-y-3">
               {agents.length === 0 && (
-                <div className="rounded-xl border border-dashed border-slate-700 py-10 text-center text-sm text-slate-400">
-                  暂无已登记的本机 CLI，点击上方「扫描本机新 CLI」或「新增自定义 CLI」快速添加。
+                <div className="rounded-2xl border border-dashed border-[#DDD0BF] bg-white py-10 text-center text-sm text-[#8A7565]">
+                  暂无已登记的本机 CLI，点击上方「扫描本机新 CLI」或「新增自定义 CLI」快速邀请进家门。
                 </div>
               )}
               {agents.map((a) => (
                 <div
                   key={a.id}
-                  className={`flex flex-col gap-3 rounded-xl border p-4 transition sm:flex-row sm:items-center sm:justify-between ${
+                  className={`flex flex-col gap-3 rounded-2xl border p-4 transition sm:flex-row sm:items-center sm:justify-between ${
                     a.enabled
-                      ? 'border-slate-800 bg-[#151a27]'
-                      : 'border-slate-800/60 bg-[#10131d] opacity-60'
+                      ? 'border-[#EAE0D3] bg-white shadow-[0_2px_10px_rgba(120,85,50,0.04)]'
+                      : 'border-[#EAE0D3]/70 bg-[#F5EFE6]/70 opacity-65'
                   }`}
                 >
-                  <div className="flex items-start gap-3">
-                    <div
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white shadow"
-                      style={{ backgroundColor: a.avatarColor }}
-                    >
-                      {a.icon}
-                    </div>
+                  <div className="flex items-start gap-3.5">
+                    <AgentAvatar agent={a} size="lg" />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-white">{a.name}</span>
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
+                        <span className="font-semibold text-[#2E221B]">{a.name}</span>
+                        <span className="rounded-md bg-[#F4ECE0] px-1.5 py-0.5 font-mono text-[11px] text-[#6E5B4D]">
                           @{a.slug}
                         </span>
-                        <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium uppercase text-indigo-300">
+                        <span className="rounded-md bg-[#FFF0E3] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#C85A2B]">
                           {a.protocol}
                         </span>
                         {!a.enabled && (
-                          <span className="rounded bg-slate-700/80 px-1.5 py-0.5 text-[10px] text-slate-300">
+                          <span className="rounded-md bg-[#EAE0D3] px-1.5 py-0.5 text-[10px] text-[#6E5B4D]">
                             已隐藏
                           </span>
                         )}
                         <span
-                          className={`text-[11px] ${
-                            a.detected ? 'text-emerald-400' : 'text-amber-400'
+                          className={`text-[11px] font-medium ${
+                            a.detected ? 'text-[#35855E]' : 'text-[#C97B1D]'
                           }`}
                         >
                           {a.detected ? '● 本机已就绪' : '○ 未检测到命令'}
                         </span>
                       </div>
-                      <p className="mt-1 text-xs text-slate-400">{a.capabilities.summary}</p>
+                      <p className="mt-1 text-xs text-[#6E5B4D]">{a.capabilities.summary}</p>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                         {a.capabilities.strengths.map((s) => (
                           <span
                             key={s}
-                            className="rounded-md bg-slate-800/90 px-2 py-0.5 text-[11px] text-slate-300"
+                            className="rounded-lg bg-[#FAF5EC] border border-[#EDE2D3] px-2 py-0.5 text-[11px] text-[#665345]"
                           >
                             {s}
                           </span>
                         ))}
-                        <span className="ml-1 truncate font-mono text-[10px] text-slate-500">
+                        <span className="ml-1 truncate font-mono text-[10px] text-[#9E8B7C]">
                           {a.command}
                         </span>
                       </div>
                       {a.healthMessage && (
                         <p
                           className={`mt-1 text-[11px] ${
-                            a.healthStatus === 'ok' ? 'text-emerald-400' : 'text-rose-400'
+                            a.healthStatus === 'ok' ? 'text-[#2F7A57]' : 'text-[#C24141]'
                           }`}
                         >
                           最近自检：{a.healthMessage}
@@ -401,40 +398,40 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                     <button
                       onClick={() => void handleTest(a)}
                       disabled={testingId === a.id}
-                      className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                      className="flex items-center gap-1 rounded-xl border border-[#E5D9C9] bg-[#FAF6F0] px-2.5 py-1.5 text-xs font-medium text-[#4A3A2E] hover:bg-[#F1E8DB] disabled:opacity-50"
                     >
                       {testingId === a.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#D96B38]" />
                       ) : (
-                        <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                        <Sparkles className="h-3.5 w-3.5 text-[#D9822B]" />
                       )}
                       连通测试
                     </button>
                     <button
                       onClick={() => openEdit(a)}
-                      className="rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+                      className="rounded-xl border border-[#E5D9C9] bg-[#FAF6F0] px-2.5 py-1.5 text-xs font-medium text-[#4A3A2E] hover:bg-[#F1E8DB]"
                     >
                       编辑
                     </button>
                     <button
                       onClick={() => void handleToggleEnabled(a)}
                       title={a.enabled ? '隐藏（不在建群选人列表中出现）' : '重新显示'}
-                      className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+                      className="flex items-center gap-1 rounded-xl border border-[#E5D9C9] bg-[#FAF6F0] px-2.5 py-1.5 text-xs font-medium text-[#4A3A2E] hover:bg-[#F1E8DB]"
                     >
                       {a.enabled ? (
                         <>
-                          <EyeOff className="h-3.5 w-3.5 text-slate-400" /> 隐藏
+                          <EyeOff className="h-3.5 w-3.5 text-[#8A7565]" /> 隐藏
                         </>
                       ) : (
                         <>
-                          <Eye className="h-3.5 w-3.5 text-emerald-400" /> 显示
+                          <Eye className="h-3.5 w-3.5 text-[#35855E]" /> 显示
                         </>
                       )}
                     </button>
                     <button
                       onClick={() => void handleDelete(a)}
                       title="彻底删除"
-                      className="rounded-lg border border-rose-500/20 bg-rose-500/10 p-1.5 text-rose-400 hover:bg-rose-500/20"
+                      className="rounded-xl border border-[#F3C8C8] bg-[#FFF4F4] p-1.5 text-[#C94B4B] hover:bg-[#FFE6E6]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -446,18 +443,17 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
 
           {tab === 'add' && (
             <div className="space-y-5">
-              {/* 「AI 帮配 AI」向导区块 */}
               {!editingId && (
-                <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-4">
+                <div className="rounded-2xl border border-[#F3D1B5] bg-[#FFF6EE] p-4">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-indigo-300">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[#B95224]">
                       <Wand2 className="h-4 w-4" />
-                      AI 帮配 AI 向导（不会配参数？让已在线的 CLI 帮你填！）
+                      AI 帮配 AI 向导（不会配参数？让家里的老成员帮你填！）
                     </div>
                     <select
                       value={helperAgentId}
                       onChange={(e) => setHelperAgentId(e.target.value)}
-                      className="rounded-lg border border-slate-700 bg-[#0d111a] px-2.5 py-1 text-xs text-slate-200"
+                      className="rounded-xl border border-[#E6D5C3] bg-white px-2.5 py-1 text-xs text-[#3A2B20]"
                     >
                       {agents.map((a) => (
                         <option key={a.id} value={a.id}>
@@ -471,24 +467,24 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                       value={aiDesc}
                       onChange={(e) => setAiDesc(e.target.value)}
                       placeholder="例如：帮我把本机的 claude 或 gemini cli 接进来"
-                      className="rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                      className="rounded-xl border border-[#E6D5C3] bg-white px-3 py-2 text-xs text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:outline-none"
                     />
                     <input
                       value={aiHelpText}
                       onChange={(e) => setAiHelpText(e.target.value)}
                       placeholder="可选：粘贴该工具的 --help 输出片段，识别更准"
-                      className="rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                      className="rounded-xl border border-[#E6D5C3] bg-white px-3 py-2 text-xs text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:outline-none"
                     />
                   </div>
                   <div className="mt-2.5 flex items-center justify-between">
-                    <span className="text-[11px] text-slate-400">
-                      也可把仓库里的 <code className="text-indigo-300">docs/ADAPTER_SPEC.md</code> 发给任何 AI 生成 YAML 放到{' '}
+                    <span className="text-[11px] text-[#7A6555]">
+                      也可把 <code className="text-[#C85A2B]">docs/ADAPTER_SPEC.md</code> 发给任何 AI 生成 YAML 放到{' '}
                       <code>~/.am/adapters/</code>
                     </span>
                     <button
                       onClick={() => void handleAiGenerate()}
                       disabled={aiGenerating}
-                      className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                      className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-50"
                     >
                       {aiGenerating ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -501,28 +497,27 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                 </div>
               )}
 
-              {/* 表单本体 */}
               <div className="grid gap-3.5 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
-                  <span className="text-slate-300">显示名称 *</span>
+                  <span className="font-medium text-[#5A483B]">显示名称 *</span>
                   <input
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
                     placeholder="如：Claude Code"
-                    className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 text-sm text-white"
+                    className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 text-sm text-[#2E221B]"
                   />
                 </label>
                 <label className="space-y-1 text-xs">
-                  <span className="text-slate-300">短标识 @slug *</span>
+                  <span className="font-medium text-[#5A483B]">短标识 @slug *</span>
                   <input
                     value={form.slug}
                     onChange={(e) => setForm({ ...form, slug: e.target.value })}
                     placeholder="如：claude（用于群里 @claude）"
-                    className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 font-mono text-sm text-white"
+                    className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 font-mono text-sm text-[#2E221B]"
                   />
                 </label>
                 <label className="space-y-1 text-xs">
-                  <span className="text-slate-300">接入协议</span>
+                  <span className="font-medium text-[#5A483B]">接入协议</span>
                   <select
                     value={form.protocol}
                     onChange={(e) =>
@@ -533,43 +528,43 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                         outputParser: e.target.value === 'acp' ? 'acp_rpc' : 'plain_text',
                       })
                     }
-                    className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 text-sm text-white"
+                    className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 text-sm text-[#2E221B]"
                   >
                     <option value="cli">Headless CLI（无头命令行）</option>
                     <option value="acp">ACP（Agent Client Protocol stdio）</option>
                   </select>
                 </label>
                 <label className="space-y-1 text-xs">
-                  <span className="text-slate-300">可执行命令或绝对路径 *</span>
+                  <span className="font-medium text-[#5A483B]">可执行命令或绝对路径 *</span>
                   <input
                     value={form.command}
                     onChange={(e) => setForm({ ...form, command: e.target.value })}
                     placeholder="如：codex 或 ~/.local/bin/my-cli"
-                    className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 font-mono text-sm text-white"
+                    className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 font-mono text-sm text-[#2E221B]"
                   />
                 </label>
                 <label className="space-y-1 text-xs sm:col-span-2">
-                  <span className="text-slate-300">
+                  <span className="font-medium text-[#5A483B]">
                     命令行参数模板（空格分隔，支持 {'{{prompt}}'} 与 {'{{cwd}}'}；ACP 协议通常留空或填 acp）
                   </span>
                   <input
                     value={argsText}
                     onChange={(e) => setArgsText(e.target.value)}
                     placeholder="例如：exec --json -C {{cwd}} {{prompt}}"
-                    className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 font-mono text-sm text-white"
+                    className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 font-mono text-sm text-[#2E221B]"
                   />
                 </label>
 
                 {form.protocol === 'cli' && (
                   <>
                     <label className="space-y-1 text-xs">
-                      <span className="text-slate-300">提示词传入方式</span>
+                      <span className="font-medium text-[#5A483B]">提示词传入方式</span>
                       <select
                         value={form.promptMode}
                         onChange={(e) =>
                           setForm({ ...form, promptMode: e.target.value as UpsertAgentInput['promptMode'] })
                         }
-                        className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 text-sm text-white"
+                        className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 text-sm text-[#2E221B]"
                       >
                         <option value="arg">命令行参数 ({'{{prompt}}'})</option>
                         <option value="stdin">标准输入 (stdin)</option>
@@ -577,7 +572,7 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                       </select>
                     </label>
                     <label className="space-y-1 text-xs">
-                      <span className="text-slate-300">输出流解析器</span>
+                      <span className="font-medium text-[#5A483B]">输出流解析器</span>
                       <select
                         value={form.outputParser}
                         onChange={(e) =>
@@ -586,7 +581,7 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                             outputParser: e.target.value as UpsertAgentInput['outputParser'],
                           })
                         }
-                        className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 text-sm text-white"
+                        className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 text-sm text-[#2E221B]"
                       >
                         <option value="plain_text">通用纯文本流 (Plain Text)</option>
                         <option value="codex_jsonl">Codex JSONL 事件流</option>
@@ -597,7 +592,7 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                 )}
 
                 <label className="space-y-1 text-xs sm:col-span-2">
-                  <span className="text-slate-300">能力画像简介（群里商量分工时大家都会看这段简历）</span>
+                  <span className="font-medium text-[#5A483B]">能力画像简介（群里商量分工时大家都会看这段介绍）</span>
                   <input
                     value={form.capabilities.summary}
                     onChange={(e) =>
@@ -607,21 +602,21 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                       })
                     }
                     placeholder="例如：擅长架构设计、全栈开发与复杂 Bug 排查"
-                    className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 text-sm text-white"
+                    className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 text-sm text-[#2E221B]"
                   />
                 </label>
 
                 <label className="space-y-1 text-xs">
-                  <span className="text-slate-300">擅长标签（逗号分隔）</span>
+                  <span className="font-medium text-[#5A483B]">擅长标签（逗号分隔）</span>
                   <input
                     value={strengthsText}
                     onChange={(e) => setStrengthsText(e.target.value)}
                     placeholder="如：后端重构, 单元测试, 安全审查"
-                    className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 text-sm text-white"
+                    className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 text-sm text-[#2E221B]"
                   />
                 </label>
                 <label className="space-y-1 text-xs">
-                  <span className="text-slate-300">响应档位</span>
+                  <span className="font-medium text-[#5A483B]">响应档位</span>
                   <select
                     value={form.capabilities.speedTier}
                     onChange={(e) =>
@@ -633,7 +628,7 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                         },
                       })
                     }
-                    className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 text-sm text-white"
+                    className="w-full rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 text-sm text-[#2E221B]"
                   >
                     <option value="fast">极速响应（适合快评、调研）</option>
                     <option value="balanced">均衡主力（适合编码与日常交付）</option>
@@ -648,16 +643,16 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
                     resetForm();
                     setTab('list');
                   }}
-                  className="rounded-lg border border-slate-700 px-4 py-2 text-xs text-slate-300 hover:bg-slate-800"
+                  className="rounded-xl border border-[#E2D6C7] bg-white px-4 py-2 text-xs text-[#5A483B] hover:bg-[#F5EFE6]"
                 >
                   取消
                 </button>
                 <button
                   onClick={() => void handleSaveForm()}
                   disabled={busy}
-                  className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                  className="rounded-xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-50"
                 >
-                  {busy ? '保存中…' : editingId ? '保存修改' : '添加至工作台'}
+                  {busy ? '保存中…' : editingId ? '保存修改' : '加入花名册'}
                 </button>
               </div>
             </div>
@@ -665,15 +660,15 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
 
           {tab === 'discover' && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#0d111a] px-4 py-3 text-xs text-slate-400">
+              <div className="flex items-center justify-between rounded-2xl border border-[#EAE0D3] bg-[#F5EFE6] px-4 py-3 text-xs text-[#6E5B4D]">
                 <span>
                   扫描本机 PATH、<code>~/.local/bin</code> 及自定义 YAML 目录{' '}
-                  <code className="text-indigo-300">{adaptersDir}</code>
+                  <code className="text-[#C85A2B]">{adaptersDir}</code>
                 </span>
                 <button
                   onClick={() => void handleDiscover()}
                   disabled={scanning}
-                  className="flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-slate-200 hover:bg-slate-700"
+                  className="flex items-center gap-1 rounded-xl border border-[#DFD2C1] bg-white px-3 py-1.5 font-medium text-[#4A3A2E] hover:bg-[#FAF5EC]"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
                   重新扫描
@@ -683,30 +678,42 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
               {candidates.map((c) => (
                 <div
                   key={c.presetId}
-                  className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#151a27] p-4"
+                  className="flex items-center justify-between rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-xs"
                 >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-white">{c.name}</span>
-                      <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] uppercase text-indigo-300">
-                        {c.protocol}
-                      </span>
-                      {c.detectedVersion && (
-                        <span className="text-[11px] text-slate-400">{c.detectedVersion}</span>
-                      )}
+                  <div className="flex items-center gap-3">
+                    <AgentAvatar
+                      agent={{
+                        name: c.name,
+                        slug: c.slug,
+                        command: c.command,
+                        avatarColor: c.preset.avatarColor ?? '#E07A48',
+                        icon: c.preset.icon ?? c.name.slice(0, 2),
+                      }}
+                      size="md"
+                    />
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-[#2E221B]">{c.name}</span>
+                        <span className="rounded-md bg-[#FFF0E3] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#C85A2B]">
+                          {c.protocol}
+                        </span>
+                        {c.detectedVersion && (
+                          <span className="text-[11px] text-[#8A7565]">{c.detectedVersion}</span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 font-mono text-[11px] text-[#9E8B7C]">{c.detectedPath}</p>
                     </div>
-                    <p className="mt-1 font-mono text-[11px] text-slate-500">{c.detectedPath}</p>
                   </div>
                   {c.alreadyRegistered ? (
-                    <span className="rounded-lg bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-400">
+                    <span className="rounded-xl bg-[#EAF8F1] px-3 py-1.5 text-xs font-medium text-[#2F7A57]">
                       已在花名册中
                     </span>
                   ) : (
                     <button
                       onClick={() => void handleImportCandidate(c)}
-                      className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                      className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-95"
                     >
-                      <Plus className="h-3.5 w-3.5" /> 加入工作台
+                      <Plus className="h-3.5 w-3.5" /> 加入花名册
                     </button>
                   )}
                 </div>

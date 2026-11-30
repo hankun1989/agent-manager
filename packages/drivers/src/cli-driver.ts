@@ -75,9 +75,9 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
   try {
     return await new Promise<DriverRunResult>((resolve, reject) => {
       const child = spawn(agent.command, args, {
-        cwd: cwd || process.cwd(),
+        cwd: cwd && cwd !== '/' ? cwd : os.homedir(),
         env: buildAugmentedEnv(agent.env),
-        stdio: ['pipe', 'pipe', 'pipe'],
+        stdio: [agent.promptMode === 'stdin' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       });
 
       let content = '';
@@ -180,8 +180,8 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
         }
       };
 
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (chunk: string) => {
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk: string) => {
         if (agent.outputParser === 'plain_text') {
           const clean = stripAnsi(chunk);
           content += clean;
@@ -198,8 +198,8 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
         }
       });
 
-      child.stderr.setEncoding('utf8');
-      child.stderr.on('data', (chunk: string) => {
+      child.stderr?.setEncoding('utf8');
+      child.stderr?.on('data', (chunk: string) => {
         stderrBuf += chunk;
       });
 
@@ -224,11 +224,11 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
         finish(undefined, exitCode);
       });
 
-      // stdin 模式写入提示词后关闭输入流；其余模式立刻关闭 stdin 防止子进程等待输入
-      if (agent.promptMode === 'stdin') {
+      // stdin 模式写入提示词后关闭输入流；其余模式已在 spawn 中使用 ignore 避免 CLI 误判管道输入
+      if (agent.promptMode === 'stdin' && child.stdin) {
         child.stdin.write(prompt, 'utf8');
+        child.stdin.end();
       }
-      child.stdin.end();
     });
   } finally {
     if (tempPromptFile) {

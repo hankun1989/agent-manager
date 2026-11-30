@@ -92,8 +92,9 @@ export class RoomOrchestrator {
     roleBadge?: string;
     signal: AbortSignal;
     silentDraft?: boolean;
+    timeoutMs?: number;
   }): Promise<{ message?: ChatMessage; content: string; thinking: string }> {
-    const { room, agent, prompt, accessMode, kind, roleBadge, signal, silentDraft } = params;
+    const { room, agent, prompt, accessMode, kind, roleBadge, signal, silentDraft, timeoutMs } = params;
 
     let msg: ChatMessage | undefined;
     if (!silentDraft) {
@@ -114,25 +115,40 @@ export class RoomOrchestrator {
       this.hub.broadcast({ type: 'message:created', message: msg });
     }
 
-    const res = await runAgent({
-      agent,
-      prompt,
-      cwd: room.worktreePath || room.workspaceDir || process.cwd(),
-      accessMode,
-      signal,
-      onDelta: (delta) => {
-        if (!msg) return;
-        if (delta.contentDelta) msg.content += delta.contentDelta;
-        if (delta.thinkingDelta) msg.thinking = (msg.thinking ?? '') + delta.thinkingDelta;
-        this.hub.broadcast({
-          type: 'message:delta',
-          roomId: room.id,
-          messageId: msg.id,
-          contentDelta: delta.contentDelta,
-          thinkingDelta: delta.thinkingDelta,
-        });
-      },
-    });
+    let res;
+    try {
+      res = await runAgent({
+        agent,
+        prompt,
+        cwd: room.worktreePath || room.workspaceDir || process.cwd(),
+        accessMode,
+        timeoutMs,
+        signal,
+        onDelta: (delta) => {
+          if (!msg) return;
+          if (delta.contentDelta) msg.content += delta.contentDelta;
+          if (delta.thinkingDelta) msg.thinking = (msg.thinking ?? '') + delta.thinkingDelta;
+          this.hub.broadcast({
+            type: 'message:delta',
+            roomId: room.id,
+            messageId: msg.id,
+            contentDelta: delta.contentDelta,
+            thinkingDelta: delta.thinkingDelta,
+          });
+        },
+      });
+    } catch (err) {
+      if (msg) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        msg.kind = 'error';
+        msg.content = msg.content.trim()
+          ? `${msg.content}\n\n> 调用中断：${errMsg}`
+          : `调用未完成：${errMsg}`;
+        this.db.saveMessage(msg);
+        this.hub.broadcast({ type: 'message:completed', message: msg });
+      }
+      throw err;
+    }
 
     if (msg) {
       msg.content = res.content || msg.content || '（该成员未返回正文输出）';
@@ -210,42 +226,54 @@ export class RoomOrchestrator {
             }）查看各自能力画像并商量分工方案（只读安全模式）…`,
       );
 
-      // 第 1 轮：群成员依次结合能力与前序同事意见发表分工自荐
-      const proposals: Array<{ senderName: string; content: string }> = [];
-      for (const member of members) {
-        if (signal.aborted) throw new Error('协商已暂停');
-        try {
-          const prompt = buildNegotiationRound1Prompt({
-            room,
-            self: member,
-            members,
-            priorProposals: proposals,
-            userFeedback,
-            memories: workspaceMemories,
-          });
-          const res = await this.invokeAgentToChat({
-            room,
-            agent: member,
-            prompt,
-            accessMode: 'read_only',
-            kind: 'proposal',
-            roleBadge: '协商自荐中',
-            signal,
-          });
-          proposals.push({ senderName: member.name, content: res.content });
-        } catch (err) {
-          if (signal.aborted) throw err;
-          const errText = err instanceof Error ? err.message : String(err);
-          this.postSystemMessage(room, `${member.name} 在协商发言时遇到异常（已跳过继续）：${errText}`, 'error');
-        }
-      }
+      // 第 1 轮：并行唤起全体成员同时自荐分工（大幅缩短群内等待时间，首字并行吐出！）
+      const proposals: Array<{ senderName: string; agentId: string; durationMs: number; content: string }> = [];
+      await Promise.all(
+        members.map(async (member) => {
+          if (signal.aborted) return;
+          const startedAt = Date.now();
+          try {
+            const prompt = buildNegotiationRound1Prompt({
+              room,
+              self: member,
+              members,
+              priorProposals: [],
+              userFeedback,
+              memories: workspaceMemories,
+            });
+            const res = await this.invokeAgentToChat({
+              room,
+              agent: member,
+              prompt,
+              accessMode: 'read_only',
+              kind: 'proposal',
+              roleBadge: '协商自荐中',
+              signal,
+              timeoutMs: 90_000,
+            });
+            if (res.content.trim()) {
+              proposals.push({
+                senderName: member.name,
+                agentId: member.id,
+                durationMs: Date.now() - startedAt,
+                content: res.content,
+              });
+            }
+          } catch (err) {
+            if (signal.aborted) return;
+            const errText = err instanceof Error ? err.message : String(err);
+            this.postSystemMessage(room, `${member.name} 在协商发言时遇到异常（已跳过继续）：${errText}`, 'error');
+          }
+        }),
+      );
 
       if (signal.aborted) throw new Error('协商已暂停');
 
-      // 第 2 轮：由议程整理员（默认首位可用成员或指定 facilitator）收敛为结构化分工草案
+      // 第 2 轮：优先选第 1 轮实际回复最快的可用成员（或用户指定的 facilitator）快速汇总成草案
+      const fastestSuccess = [...proposals].sort((a, b) => a.durationMs - b.durationMs)[0];
       const facilitator =
+        (fastestSuccess && members.find((m) => m.id === fastestSuccess.agentId)) ??
         members.find((m) => m.id === room.facilitatorId) ??
-        members.find((m) => proposals.some((p) => p.senderName === m.name)) ??
         members[0];
 
       this.postSystemMessage(

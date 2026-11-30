@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import os from 'node:os';
 import { buildAugmentedEnv } from './cli-driver.js';
 import { extractUsageObject, stripAnsi } from './parsers.js';
 import { estimateTokens, type DriverRunOptions, type DriverRunResult, type DriverUsageInfo } from './types.js';
@@ -21,9 +22,11 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
   const timeoutMs = options.timeoutMs ?? 5 * 60 * 1000;
   const start = Date.now();
 
+  const safeCwd = cwd && cwd !== '/' ? cwd : os.homedir();
+
   return await new Promise<DriverRunResult>((resolve, reject) => {
     const child = spawn(agent.command, agent.args, {
-      cwd: cwd || process.cwd(),
+      cwd: safeCwd,
       env: buildAugmentedEnv(agent.env),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -76,6 +79,11 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
       cleanup();
       const finalContent = content.trim();
       const finalThinking = thinking.trim();
+      // 若服务端因本机失效 MCP 配置中止会话且未返回正文，则把原始原因显式抛给上层方便用户排查
+      if (!finalContent && /failed to initialize:/i.test(finalThinking)) {
+        reject(new Error(finalThinking.replace(/^\[系统提示\]\s*/m, '').trim()));
+        return;
+      }
       resolve({
         content: finalContent,
         thinking: finalThinking,
@@ -154,8 +162,15 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
           const chunkObj = update.content as Record<string, unknown> | undefined;
           const text = typeof chunkObj?.text === 'string' ? chunkObj.text : '';
           if (text) {
-            content += text;
-            onDelta?.({ contentDelta: text });
+            // 将本机失效 MCP 服务的初始化告警归类至思考/日志折叠区，保持群聊正文干净
+            if (/^\s*The MCP server ['"].*?['"] failed to initialize:/i.test(text)) {
+              const note = `[系统提示] ${text.trim()}\n`;
+              thinking += note;
+              onDelta?.({ thinkingDelta: note });
+            } else {
+              content += text;
+              onDelta?.({ contentDelta: text });
+            }
           }
           return;
         }
@@ -262,7 +277,7 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
         });
 
         const sessionRes = await sendRequest('session/new', {
-          cwd: cwd || process.cwd(),
+          cwd: safeCwd,
           mcpServers: [],
         });
 
