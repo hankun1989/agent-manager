@@ -340,7 +340,18 @@ export function App() {
 
   const handleDeleteRoom = async (roomId: string) => {
     if (!window.confirm('确认删除这个任务群及其聊天记录吗？')) return;
-    await api.deleteRoom(roomId);
+    try {
+      await api.deleteRoom(roomId);
+      setRooms((prev) => {
+        const next = prev.filter((r) => r.id !== roomId);
+        if (activeRoomIdRef.current === roomId) {
+          setActiveRoomId(next[0]?.id ?? null);
+        }
+        return next;
+      });
+    } catch (err) {
+      window.alert(`删除失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const handleApprovePlan = async (editedPlan: CollaborationPlan) => {
@@ -512,10 +523,7 @@ export function App() {
               alt="Agent Manager Logo"
               className="h-10 w-10 rounded-2xl border border-[#E5D7C6] bg-white object-cover shadow-md shadow-[#D96B38]/15"
             />
-            <div>
-              <div className="text-sm font-bold tracking-tight text-[#2E221B]">Agent Manager</div>
-              <div className="text-[11px] text-[#7D6858]">温暖的本地 CLI 协作客厅</div>
-            </div>
+            <div className="text-base font-bold tracking-tight text-[#2E221B]">Agent Manager</div>
           </div>
         </div>
 

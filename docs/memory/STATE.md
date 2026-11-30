@@ -1,7 +1,7 @@
 ---
-last_updated_at: 2026-11-30T20:10:15+08:00
+last_updated_at: 2026-11-30T20:15:30+08:00
 last_updated_by: antigravity
-last_synced_commit: d97236d
+last_synced_commit: 3e4e098
 branch: main
 ---
 
@@ -22,4 +22,5 @@ branch: main
 - `f2a2986`：全窗口拖放 + 零拷贝路径引用 + Antigravity ACP `cachedReadTokens` 精确用量（9/9 测试通过）
 - `9daf1c0`：定制女儿小宇航员高清 Logo 全端装配
 - `d97236d`：完成零臃肿 macOS ARM64 独立打包链路与 MIT `LICENSE`。
-- 本次提交：新增 `apps/desktop/scripts/make-apple-icon.swift` 按 Apple HIG 规范生成 1024×1024 透明圆角超椭圆 + 细腻投影图标，重打 `.app`/`.dmg` 并已安装启动 `/Applications/Agent Manager.app` 实测全部接口与 4 大 CLI 全绿通过。
+- `3e4e098`：按 Apple HIG 规范生成圆角超椭圆 + 细腻投影图标并安装启动 `/Applications/Agent Manager.app`。
+- 本次提交：修复 `api.ts` 对空体 `DELETE/POST` 误带 `Content-Type: application/json` 导致 Fastify v5 拒绝（删除任务群/成员/暂停/测试失效）的根因 Bug，移除左上角多余副标题，重打并更新 `/Applications/Agent Manager.app`。

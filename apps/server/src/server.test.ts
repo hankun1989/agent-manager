@@ -166,6 +166,11 @@ test('Agent Manager 完整生命周期：自定义 CLI 增删改隐藏 + 4 阶�
     assert.equal(triggerRes.statusCode, 200);
     const routineRoomId = triggerRes.json().room.id as string;
     await waitForRoomStatus(async () => db.getRoom(routineRoomId)!.status, 'completed');
+
+    // 验证删除任务群接口（无 body 的 DELETE 请求）
+    const delRoomRes = await app.inject({ method: 'DELETE', url: `/api/rooms/${roomId}` });
+    assert.equal(delRoomRes.statusCode, 200);
+    assert.equal(db.getRoom(roomId), undefined);
   } finally {
     await app.close();
     db.close();

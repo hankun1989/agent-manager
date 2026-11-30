@@ -30,9 +30,14 @@ declare global {
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  // 仅当请求包含 body 时才设置 Content-Type: application/json，避免 Fastify v5 拒绝空体 DELETE/POST 请求
+  const headers: Record<string, string> = {};
+  if (init?.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
   });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) {
