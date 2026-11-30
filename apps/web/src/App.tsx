@@ -788,19 +788,19 @@ export function App() {
             showCenterPane || showRightPane ? 'shrink-0' : 'min-w-0 flex-1'
           }`}
         >
-          {/* Brand */}
+          {/* Brand（固定 h-14 = 56px，与中栏、右栏顶栏底边线 100% 像素级齐平） */}
           <div
-            className={`am-drag-region flex items-center justify-between border-b border-[#E6DBCD] px-4 py-3.5 ${
-              isMac ? 'pt-9' : ''
+            className={`am-drag-region flex h-14 shrink-0 items-center justify-between border-b border-[#E6DBCD] px-3.5 ${
+              isMac ? 'pl-20' : ''
             }`}
           >
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2">
               <img
                 src="/am-logo.png"
                 alt="Agent Manager Logo"
-                className="h-9 w-9 shrink-0 rounded-2xl border border-[#E5D7C6] bg-white object-cover shadow-md shadow-[#D96B38]/15"
+                className="h-7.5 w-7.5 shrink-0 rounded-xl border border-[#E5D7C6] bg-white object-cover shadow-xs"
               />
-              <div className="truncate text-base font-bold tracking-tight text-[#2E221B]">
+              <div className="truncate text-[14px] font-bold tracking-tight text-[#2E221B]">
                 Agent Manager
               </div>
             </div>
@@ -1063,7 +1063,7 @@ export function App() {
         {!activeRoom ? (
           <>
             <header
-              className={`am-drag-region flex items-center justify-between border-b border-[#EAE0D3]/70 bg-white/60 px-5 py-2.5 ${
+              className={`am-drag-region flex h-14 shrink-0 items-center justify-between border-b border-[#E6DBCD] bg-white/85 px-5 backdrop-blur-xs ${
                 isMac && !showLeftPane ? 'pl-21' : ''
               }`}
             >
@@ -1121,32 +1121,34 @@ export function App() {
           </>
         ) : (
           <>
-            {/* 顶部群 Header */}
+            {/* 顶部群 Header（固定 h-14 = 56px，确保左中右三栏顶部分割线一气呵成不断裂） */}
             <header
-              className={`am-drag-region flex flex-wrap items-center justify-between gap-3 border-b border-[#EAE0D3] bg-white/85 px-5 py-3 backdrop-blur-xs ${
+              className={`am-drag-region flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#E6DBCD] bg-white/85 px-5 backdrop-blur-xs ${
                 isMac && !showLeftPane ? 'pl-21' : ''
               }`}
             >
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="truncate text-sm font-bold text-[#2E221B]">{activeRoom.title}</h2>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <h2 className="truncate text-sm font-bold leading-tight text-[#2E221B]">
+                    {activeRoom.title}
+                  </h2>
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold leading-tight ${
                       STATUS_META[activeRoom.status].badge
                     }`}
                   >
                     {STATUS_META[activeRoom.status].label}
                   </span>
                   {activeRoom.worktreeBranch && (
-                    <span className="flex items-center gap-1 rounded-full bg-[#EAF8F1] px-2 py-0.5 font-mono text-[10px] font-medium text-[#2F7A57]">
+                    <span className="hidden shrink-0 items-center gap-1 rounded-full bg-[#EAF8F1] px-2 py-0.5 font-mono text-[10px] font-medium text-[#2F7A57] sm:flex">
                       <GitBranch className="h-3 w-3" />
                       {activeRoom.worktreeBranch}
                     </span>
                   )}
                 </div>
                 {activeRoom.workspaceDir && activeRoom.workspaceDir !== '/' && (
-                  <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[#8C7767]">
-                    <FolderOpen className="h-3 w-3" />
+                  <div className="mt-0.5 flex items-center gap-1 text-[10px] leading-tight text-[#8C7767]">
+                    <FolderOpen className="h-2.5 w-2.5 shrink-0" />
                     <span className="truncate font-mono">
                       {activeRoom.worktreePath || activeRoom.workspaceDir}
                     </span>
@@ -1154,7 +1156,7 @@ export function App() {
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <div className="hidden items-center gap-1 rounded-2xl border border-[#EAE0D3] bg-[#FAF5EC] px-2 py-1 text-[11px] xl:flex">
                   {PHASE_STEPS.map((p) => {
                     const active = p.key.includes(activeRoom.status);
@@ -1461,7 +1463,7 @@ export function App() {
             )}
 
             {/* 底部群聊输入框（支持拖放文件/照片/表格/文件夹、粘贴截图、引用本机路径） */}
-            <div className="border-t border-[#EAE0D3] bg-white/90 px-5 py-3">
+            <div className="border-t border-[#E6DBCD] bg-white/90 px-5 py-3">
               <div className="mx-auto max-w-4xl">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7A6555]">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1719,7 +1721,7 @@ export function App() {
         }`}
       >
         <div
-          className={`am-drag-region flex items-center gap-1.5 border-b border-[#E6DBCD] p-2 text-[11px] ${
+          className={`am-drag-region flex h-14 shrink-0 items-center gap-1.5 border-b border-[#E6DBCD] px-2.5 text-[11px] ${
             isMac && !showLeftPane && !showCenterPane ? 'pl-21' : ''
           }`}
         >

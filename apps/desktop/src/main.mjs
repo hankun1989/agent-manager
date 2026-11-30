@@ -202,7 +202,7 @@ function createWindow(targetUrl) {
     icon: ICON_PATH,
     title: 'Agent Manager (AM)',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    trafficLightPosition: { x: 16, y: 16 },
+    trafficLightPosition: { x: 15, y: 20 },
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

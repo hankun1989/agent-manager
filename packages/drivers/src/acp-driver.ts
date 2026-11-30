@@ -20,7 +20,7 @@ interface JsonRpcMessage {
  */
 export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRunResult> {
   const { agent, prompt, cwd, accessMode, onDelta, signal } = options;
-  const timeoutMs = options.timeoutMs ?? 5 * 60 * 1000;
+  const timeoutMs = options.timeoutMs ?? 15 * 60 * 1000;
   const start = Date.now();
 
   const safeCwd = cwd && cwd !== '/' ? cwd : os.homedir();
