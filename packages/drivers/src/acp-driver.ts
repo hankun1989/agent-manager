@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
-import { buildAugmentedEnv } from './cli-driver.js';
+import { buildAugmentedEnv, terminateProcessTree } from './cli-driver.js';
 import { extractUsageObject, stripAnsi } from './parsers.js';
 import { estimateTokens, type DriverRunOptions, type DriverRunResult, type DriverUsageInfo } from './types.js';
 
@@ -30,6 +30,7 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
       cwd: safeCwd,
       env: buildAugmentedEnv(agent.env),
       stdio: ['pipe', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
     });
 
     let nextId = 1;
@@ -40,7 +41,13 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
     let stdoutBuf = '';
     let rawEventsCount = 0;
     let exactUsage: DriverUsageInfo | undefined;
+    let exited = false;
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    child.on('exit', () => {
+      exited = true;
+    });
 
     const pending = new Map<
       number,
@@ -48,19 +55,14 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
     >();
 
     const cleanup = () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
       try {
         child.stdin.end();
       } catch {
         // 忽略已关闭管道
       }
-      if (!child.killed) {
-        child.kill('SIGTERM');
-        setTimeout(() => {
-          if (!child.killed) child.kill('SIGKILL');
-        }, 1200);
-      }
+      terminateProcessTree(child, () => exited, 1200);
     };
 
     const fail = (err: Error) => {
@@ -132,7 +134,7 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       fail(new Error(`${agent.name} (ACP) 执行超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`));
     }, timeoutMs);
 
@@ -210,22 +212,35 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
         return;
       }
 
-      // 3. 服务端请求的权限审批：只读模式自动拒绝写工具，写模式自动选择允许项
+      // 3. 服务端请求的权限审批：只读模式或无写能力成员一律拒绝；写模式亦拦截高危命令
       if (msg.method === 'session/request_permission' && msg.id !== undefined) {
         const optionsList = (msg.params?.options as Array<Record<string, unknown>> | undefined) ?? [];
         const allowOpt = optionsList.find((o) => String(o.kind ?? '').includes('allow'));
         const rejectOpt = optionsList.find((o) => String(o.kind ?? '').includes('reject'));
+        const reqSummary = JSON.stringify(msg.params?.toolCall ?? msg.params ?? '');
+        const isHighRiskCmd =
+          /\b(?:rm\s+-rf\s+(?:\/|~|\$HOME)|sudo\s+|mkfs\.|dd\s+if=|shutdown\b|reboot\b)/i.test(reqSummary);
 
-        if (accessMode === 'workspace_write' && allowOpt?.optionId) {
+        const allowWrite =
+          accessMode === 'workspace_write' && agent.capabilities.canEditFiles && !isHighRiskCmd;
+
+        if (allowWrite && allowOpt?.optionId) {
           sendResponse(msg.id, {
             outcome: { outcome: 'selected', optionId: String(allowOpt.optionId) },
           });
-        } else if (rejectOpt?.optionId) {
-          sendResponse(msg.id, {
-            outcome: { outcome: 'selected', optionId: String(rejectOpt.optionId) },
-          });
         } else {
-          sendResponse(msg.id, { outcome: { outcome: 'cancelled' } });
+          if (isHighRiskCmd) {
+            const warn = '[安全拦截] 已拒绝高危系统命令的自动授权请求\n';
+            thinking += warn;
+            onDelta?.({ thinkingDelta: warn });
+          }
+          if (rejectOpt?.optionId) {
+            sendResponse(msg.id, {
+              outcome: { outcome: 'selected', optionId: String(rejectOpt.optionId) },
+            });
+          } else {
+            sendResponse(msg.id, { outcome: { outcome: 'cancelled' } });
+          }
         }
         return;
       }
@@ -262,14 +277,16 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
     });
 
     child.on('error', (err) => {
+      exited = true;
       fail(new Error(`启动 ACP 进程 ${agent.name} (${agent.command}) 失败：${err.message}`));
     });
 
-    child.on('close', (code) => {
+    child.on('close', (code, exitSignal) => {
+      exited = true;
       if (!settled) {
         fail(
           new Error(
-            `${agent.name} ACP 进程意外退出 (code=${code ?? -1})${
+            `${agent.name} ACP 进程意外退出 (${exitSignal ? `signal=${exitSignal}` : `code=${code ?? -1}`})${
               stderrBuf.trim() ? `：${stripAnsi(stderrBuf).trim().slice(0, 400)}` : ''
             }`,
           ),
@@ -332,6 +349,16 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
         // 某些 ACP 服务端会在 session/prompt 结果里补充最终文本
         if (!content.trim() && typeof promptRes.text === 'string') {
           content = promptRes.text;
+        }
+
+        // 校验 ACP 回合终态，避免把 cancelled / refused / error 误判为成功完成
+        const stopReason = typeof promptRes.stopReason === 'string' ? promptRes.stopReason.toLowerCase() : '';
+        if (
+          stopReason &&
+          ['cancelled', 'canceled', 'refused', 'error', 'failed', 'aborted'].includes(stopReason)
+        ) {
+          fail(new Error(`${agent.name} (ACP) 回合未正常完成（stopReason=${stopReason}）`));
+          return;
         }
 
         succeed();

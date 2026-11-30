@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -9,8 +10,11 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEV_URL = process.env.AM_DESKTOP_URL;
 const ICON_PATH = path.resolve(__dirname, '../assets/icon.png');
+/** 本次桌面端启动专属的本机控制面会话凭证，防止外部网页跨站调用本地端口 */
+const AUTH_TOKEN = DEV_URL ? '' : crypto.randomBytes(24).toString('hex');
 
 let serverProc = null;
+let serverExited = false;
 let mainWindow = null;
 
 /** 补全 macOS GUI 启动时默认缺失的常用 CLI PATH 目录 */
@@ -49,12 +53,19 @@ async function findAvailablePort(startPort = 4318) {
   return 0;
 }
 
-/** 寻找最合适的 Node 运行时（优先本机 Node >=22 以确保 node:sqlite 稳定，其次回退 Electron 内置 Node） */
+/** 寻找最合适的 Node 运行时（校验版本 >=22 以确保 node:sqlite 稳定，否则回退 Electron 内置 Node） */
 function resolveNodeBinary() {
-  const candidates = ['/usr/local/bin/node', '/opt/homebrew/bin/node'];
+  const candidates = ['/opt/homebrew/bin/node', '/usr/local/bin/node'];
   for (const c of candidates) {
-    if (fs.existsSync(c)) {
-      return { bin: c, useElectronAsNode: false };
+    if (!fs.existsSync(c)) continue;
+    try {
+      const ver = execFileSync(c, ['-v'], { encoding: 'utf8', timeout: 2000 }).trim();
+      const major = Number.parseInt(ver.replace(/^v/, '').split('.')[0] ?? '', 10);
+      if (Number.isFinite(major) && major >= 22) {
+        return { bin: c, useElectronAsNode: false };
+      }
+    } catch {
+      // 跳过异常或低版本 Node
     }
   }
   return { bin: process.execPath, useElectronAsNode: true };
@@ -107,6 +118,7 @@ async function ensureLocalServer() {
   const { serverEntry, webDist } = resolveBundlePaths();
   const { bin, useElectronAsNode } = resolveNodeBinary();
 
+  serverExited = false;
   serverProc = spawn(bin, [serverEntry, '--port', String(port)], {
     cwd: os.homedir(),
     env: buildDesktopEnv({
@@ -114,8 +126,14 @@ async function ensureLocalServer() {
       AM_PORT: String(port),
       AM_HOST: '127.0.0.1',
       AM_WEB_DIST: webDist,
+      AM_AUTH_TOKEN: AUTH_TOKEN,
+      // 避免新建任务群默认工作目录落成整个用户主目录 ~
+      AM_DEFAULT_WORKSPACE: '',
     }),
     stdio: 'pipe',
+  });
+  serverProc.on('exit', () => {
+    serverExited = true;
   });
 
   let stderrLog = '';
@@ -221,6 +239,10 @@ function createWindow(targetUrl) {
   });
 }
 
+ipcMain.on('am:get-auth-token', (event) => {
+  event.returnValue = AUTH_TOKEN;
+});
+
 ipcMain.handle('am:pick-directory', async () => {
   const res = await dialog.showOpenDialog({
     title: '选择项目工作目录或文件夹',
@@ -253,8 +275,22 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
-  if (serverProc && !serverProc.killed) {
-    serverProc.kill('SIGTERM');
+  if (serverProc && !serverExited) {
+    const proc = serverProc;
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    setTimeout(() => {
+      if (!serverExited) {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    }, 1000).unref();
   }
 });
 

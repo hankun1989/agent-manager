@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createServer } from './index.js';
+import { computeNextRunAt } from './scheduler.js';
 
 /** 轮询等待房间进入期望状态 */
 async function waitForRoomStatus(
@@ -198,6 +199,148 @@ test('Agent Manager 完整生命周期：自定义 CLI 增删改隐藏 + 4 阶�
   } finally {
     await app.close();
     db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('P0 安全与可靠性回归：防绕过拍板、错版审批拦截、本机鉴权、午夜定时、Worktree 显式报错与重启僵尸态对账', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'am-p0-test-'));
+  const nonGitDir = path.join(tmpDir, 'plain-folder');
+  await fs.mkdir(nonGitDir, { recursive: true });
+
+  // 1. 午夜 00:15 不应被 parseInt || 9 误算成 09:15
+  const baseMorning = new Date(2026, 10, 30, 0, 5, 0, 0);
+  const nextMidnight = new Date(computeNextRunAt('daily_time', '00:15', baseMorning));
+  assert.equal(nextMidnight.getHours(), 0);
+  assert.equal(nextMidnight.getMinutes(), 15);
+
+  const token = 'test-local-token-xyz';
+  const srv1 = await createServer({ dataDir: tmpDir, enableScheduler: false, authToken: token });
+  try {
+    // 2. 本机会话 Token 鉴权（/api/health 放行，其余 API 必须携带 x-am-token）
+    const healthRes = await srv1.app.inject({ method: 'GET', url: '/api/health' });
+    assert.equal(healthRes.statusCode, 200);
+    const unauthRes = await srv1.app.inject({ method: 'GET', url: '/api/rooms' });
+    assert.equal(unauthRes.statusCode, 401);
+    const authRes = await srv1.app.inject({
+      method: 'GET',
+      url: '/api/rooms',
+      headers: { 'x-am-token': token },
+    });
+    assert.equal(authRes.statusCode, 200);
+
+    const headers = { 'x-am-token': token };
+    const mockOk = `console.log(JSON.stringify({
+      summary: '方案',
+      rationale: '测试',
+      roles: [{ agentId: 'ro-a', agentName: 'RO-A', roleTitle: '规划', responsibilities: '只读规划', writeAccess: 'read_only' }],
+      steps: [{ title: '步骤1', description: '做检查', assigneeAgentId: 'ro-a', expectedDeliverable: '报告' }]
+    }));`;
+    const agentRes = await srv1.app.inject({
+      method: 'POST',
+      url: '/api/agents',
+      headers,
+      payload: {
+        name: 'RO-A',
+        slug: 'ro-a',
+        protocol: 'cli',
+        command: process.execPath,
+        args: ['-e', mockOk, '{{prompt}}'],
+        promptMode: 'arg',
+        outputParser: 'plain_text',
+        capabilities: {
+          summary: '只读成员',
+          strengths: ['分析'],
+          canEditFiles: false,
+          canRunCommands: false,
+          speedTier: 'fast',
+        },
+      },
+    });
+    assert.equal(agentRes.statusCode, 201);
+    const roAgent = agentRes.json().agent as { id: string };
+
+    // 3. 非 Git 目录勾选 useWorktree 必须显式报错阻塞，不静默回退
+    const badWtRes = await srv1.app.inject({
+      method: 'POST',
+      url: '/api/rooms',
+      headers,
+      payload: {
+        title: '非法隔离测试',
+        objective: '验证 Worktree 失败不静默回退',
+        workspaceDir: nonGitDir,
+        useWorktree: true,
+        memberIds: [roAgent.id],
+      },
+    });
+    assert.equal(badWtRes.statusCode, 400);
+
+    // 4. 公开建群接口传入 autoApprove: true 必须被忽略，停留在 pending_approval
+    const roomRes = await srv1.app.inject({
+      method: 'POST',
+      url: '/api/rooms',
+      headers,
+      payload: {
+        title: '合同锁定测试',
+        objective: '防止绕过人工拍板',
+        memberIds: [roAgent.id],
+        autoApprove: true,
+      },
+    });
+    assert.equal(roomRes.statusCode, 201);
+    const roomId = roomRes.json().room.id as string;
+    await waitForRoomStatus(async () => srv1.db.getRoom(roomId)!.status, 'pending_approval');
+
+    const pendingRoom = srv1.db.getRoom(roomId)!;
+    assert.equal(pendingRoom.plan?.approved, false);
+
+    // 5. 错版审批与越权写权限审批必须被拒绝
+    const staleVerRes = await srv1.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/approve`,
+      headers,
+      payload: { plan: { ...pendingRoom.plan!, version: 999 } },
+    });
+    assert.equal(staleVerRes.statusCode, 400);
+
+    const writeEscalationRes = await srv1.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/approve`,
+      headers,
+      payload: {
+        plan: {
+          ...pendingRoom.plan!,
+          roles: pendingRoom.plan!.roles.map((r) => ({ ...r, writeAccess: 'workspace_write' })),
+        },
+      },
+    });
+    assert.equal(writeEscalationRes.statusCode, 400);
+
+    // 6. 模拟服务重启前房间遗留在 executing + running 步骤
+    srv1.db.saveRoom({
+      ...pendingRoom,
+      status: 'executing',
+      plan: {
+        ...pendingRoom.plan!,
+        approved: true,
+        steps: pendingRoom.plan!.steps.map((s) => ({ ...s, status: 'running' })),
+      },
+    });
+  } finally {
+    await srv1.app.close();
+    srv1.db.close();
+  }
+
+  // 重启服务应自动将僵尸 executing 房间对账恢复为 paused 且步骤重置为 pending
+  const srv2 = await createServer({ dataDir: tmpDir, enableScheduler: false });
+  try {
+    const rooms = srv2.db.listRooms();
+    assert.equal(rooms.length, 1);
+    assert.equal(rooms[0].status, 'paused');
+    assert.equal(rooms[0].plan?.steps[0].status, 'pending');
+  } finally {
+    await srv2.app.close();
+    srv2.db.close();
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

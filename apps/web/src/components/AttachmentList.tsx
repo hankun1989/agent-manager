@@ -1,6 +1,7 @@
 import type { AttachmentItem } from '@am/shared';
 import { FileSpreadsheet, FileText, Folder, Image as ImageIcon, X } from 'lucide-react';
 import { useState } from 'react';
+import { withAuthTokenUrl } from '../api';
 import { formatBytes } from '../attachments';
 
 interface Props {
@@ -35,7 +36,7 @@ export function AttachmentList({ items, onRemove, compact = false }: Props) {
                   className="h-9 w-9 shrink-0 overflow-hidden rounded-xl border border-[#E6D8C7] bg-[#FAF6F0]"
                 >
                   <img
-                    src={item.previewUrl}
+                    src={withAuthTokenUrl(item.previewUrl)}
                     alt={item.name}
                     className="h-full w-full object-cover transition group-hover:scale-105"
                   />
@@ -103,7 +104,7 @@ export function AttachmentList({ items, onRemove, compact = false }: Props) {
               </button>
             </div>
             <img
-              src={lightboxImg.previewUrl}
+              src={withAuthTokenUrl(lightboxImg.previewUrl)}
               alt={lightboxImg.name}
               className="max-h-[78vh] w-auto rounded-2xl object-contain"
             />

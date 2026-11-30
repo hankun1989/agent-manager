@@ -37,8 +37,14 @@ export function PlanApprovalCard({
   const [showFeedback, setShowFeedback] = useState(false);
 
   useEffect(() => {
-    setDraft(plan);
-  }, [plan]);
+    // 正在本地微调草稿时，不因房间其他状态推送（如成员活动更新）覆盖用户编辑内容
+    setDraft((prev) => {
+      if (editing && prev.version === plan.version && prev.approved === plan.approved) {
+        return prev;
+      }
+      return plan;
+    });
+  }, [plan, editing]);
 
   const updateRole = (idx: number, patch: Partial<RoleAssignment>) => {
     setDraft((prev) => ({

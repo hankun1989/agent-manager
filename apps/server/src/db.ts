@@ -377,6 +377,47 @@ export class AmDatabase {
     return room;
   }
 
+  /** 仅在房间仍存在时更新（防止删除房间后，迟到的后台异步回调把已删房间重新插回数据库） */
+  updateRoomIfExists(room: Room): Room | null {
+    const res = this.db
+      .prepare(
+        `UPDATE rooms SET
+          title=?,
+          objective=?,
+          workspace_dir=?,
+          use_worktree=?,
+          worktree_path=?,
+          worktree_branch=?,
+          base_branch=?,
+          routine_id=?,
+          status=?,
+          member_ids_json=?,
+          facilitator_id=?,
+          current_step_index=?,
+          plan_json=?,
+          updated_at=?
+        WHERE id=?`,
+      )
+      .run(
+        room.title,
+        room.objective,
+        room.workspaceDir,
+        room.useWorktree ? 1 : 0,
+        room.worktreePath ?? null,
+        room.worktreeBranch ?? null,
+        room.baseBranch ?? null,
+        room.routineId ?? null,
+        room.status,
+        JSON.stringify(room.memberIds),
+        room.facilitatorId ?? null,
+        room.currentStepIndex,
+        room.plan ? JSON.stringify(room.plan) : null,
+        room.updatedAt,
+        room.id,
+      );
+    return res.changes > 0 ? room : null;
+  }
+
   deleteRoom(id: string): boolean {
     const res = this.db.prepare('DELETE FROM rooms WHERE id = ?').run(id);
     return res.changes > 0;

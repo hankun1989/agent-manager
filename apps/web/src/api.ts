@@ -24,10 +24,20 @@ declare global {
     amDesktop?: {
       isElectron: boolean;
       platform: string;
+      authToken?: string;
       pickDirectory: () => Promise<string | null>;
       getPathForFile?: (file: File) => string | null;
     };
   }
+}
+
+/** 为需要鉴权的本地图片预览等 GET URL 附带本机会话令牌 */
+export function withAuthTokenUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  const token = window.amDesktop?.authToken;
+  if (!token) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}token=${encodeURIComponent(token)}`;
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -35,6 +45,10 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {};
   if (init?.body !== undefined) {
     headers['Content-Type'] = 'application/json';
+  }
+  const token = window.amDesktop?.authToken;
+  if (token) {
+    headers['x-am-token'] = token;
   }
   const res = await fetch(url, {
     ...init,
@@ -183,16 +197,28 @@ export const api = {
     request<{ routine: RoutineTask; room: Room }>(`/api/routines/${id}/run`, { method: 'POST' }),
 };
 
-/** 创建带自动重连的 WebSocket 事件订阅 */
-export function subscribeEvents(onEvent: (event: ServerEvent) => void): () => void {
+/** 创建带自动重连与重连回调的 WebSocket 事件订阅 */
+export function subscribeEvents(
+  onEvent: (event: ServerEvent) => void,
+  onReconnect?: () => void,
+): () => void {
   let ws: WebSocket | null = null;
   let closed = false;
+  let hasOpenedOnce = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   const connect = () => {
     if (closed) return;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+    const token = window.amDesktop?.authToken;
+    const query = token ? `?token=${encodeURIComponent(token)}` : '';
+    ws = new WebSocket(`${protocol}//${window.location.host}/ws${query}`);
+    ws.onopen = () => {
+      if (hasOpenedOnce) {
+        onReconnect?.();
+      }
+      hasOpenedOnce = true;
+    };
     ws.onmessage = (evt) => {
       try {
         const parsed = JSON.parse(String(evt.data)) as ServerEvent;

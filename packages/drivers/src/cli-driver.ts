@@ -1,9 +1,44 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseStreamLine, stripAnsi } from './parsers.js';
 import { estimateTokens, type DriverRunOptions, type DriverRunResult, type DriverUsageInfo } from './types.js';
+
+/**
+ * 终止整个子进程树（Unix 下通过独立进程组 -pid 清理孙进程），并以真实退出态替代 child.killed 判断 SIGKILL 兜底
+ */
+export function terminateProcessTree(
+  child: ChildProcess,
+  isExited: () => boolean,
+  graceMs = 1200,
+): void {
+  if (isExited()) return;
+  const pid = child.pid;
+  const sendSignal = (sig: NodeJS.Signals) => {
+    if (pid && process.platform !== 'win32') {
+      try {
+        process.kill(-pid, sig);
+        return;
+      } catch {
+        // 若进程组已不存在或非组长，回退直接向子进程发信号
+      }
+    }
+    try {
+      child.kill(sig);
+    } catch {
+      // 忽略已退出进程
+    }
+  };
+
+  sendSignal('SIGTERM');
+  const killTimer = setTimeout(() => {
+    if (!isExited()) {
+      sendSignal('SIGKILL');
+    }
+  }, graceMs);
+  killTimer.unref();
+}
 
 /** 构造带常见本机 CLI 目录的完整 PATH，确保守护进程/Electron 下总能找到本机工具 */
 export function buildAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
@@ -54,47 +89,13 @@ export function buildCliArgs(
   return combined.map(replaceOne);
 }
 
-const GROK_PTY_BRIDGE_PY = `
-import fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
-cmd = sys.argv[1:]
-master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
-env = os.environ.copy()
-env["TERM"] = "xterm-256color"
-env.pop("NO_COLOR", None)
-p = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True, env=env)
-os.close(slave)
-buf = b""
-while True:
-    r, _, _ = select.select([master], [], [], 0.25)
-    if r:
-        try:
-            chunk = os.read(master, 4096)
-            if not chunk:
-                break
-            buf += chunk
-            if b"\\x1b[6n" in chunk:
-                os.write(master, b"\\x1b[1;1R")
-            if b"Use grok.com to log in" in buf:
-                p.terminate()
-                sys.stderr.write("尚未登录 Grok：请在终端运行 grok，选择 \\"1) Use grok.com to log in\\" 完成授权登录\\n")
-                sys.exit(2)
-        except OSError:
-            break
-    if p.poll() is not None:
-        break
-clean = re.sub(rb"\\x1b\\[[0-9;?]*[a-zA-Z]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)", b"", buf)
-sys.stdout.write(clean.decode("utf-8", "ignore"))
-sys.exit(p.returncode or 0)
-`;
-
 function formatCliFailureMessage(agentName: string, exitCode: number, rawStderr: string): string {
   const clean = stripAnsi(rawStderr).trim();
   if (/missing meta credentials|muse login/i.test(clean)) {
     return '尚未登录 Muse：请在终端执行 `muse login` 完成登录（或配置 ~/.config/muse/auth.json）';
   }
-  if (/Use grok\.com to log in|尚未登录 Grok/i.test(clean)) {
-    return '尚未登录 Grok：请在终端运行 `grok`，选择 "1) Use grok.com to log in" 完成网页授权登录';
+  if (/Use grok\.com to log in|尚未登录 Grok|unauthorized|missing authentication|not authenticated/i.test(clean)) {
+    return '尚未登录 Grok：请在终端运行 `grok` 完成网页授权登录（或配置 ~/.grok/auth.json）';
   }
   return `${agentName} 退出码 ${exitCode}${clean ? `：${clean.slice(0, 400)}` : ''}`;
 }
@@ -133,13 +134,11 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
 
   try {
     return await new Promise<DriverRunResult>((resolve, reject) => {
-      const isGrokTui = path.basename(agent.command).toLowerCase() === 'grok';
-      const spawnCmd = isGrokTui ? 'python3' : agent.command;
-      const spawnArgs = isGrokTui ? ['-c', GROK_PTY_BRIDGE_PY, agent.command, ...args] : args;
-      const child = spawn(spawnCmd, spawnArgs, {
+      const child = spawn(agent.command, args, {
         cwd: cwd && cwd !== '/' ? cwd : os.homedir(),
         env: buildAugmentedEnv(agent.env),
-        stdio: [agent.promptMode === 'stdin' && !isGrokTui ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        stdio: [agent.promptMode === 'stdin' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
       });
 
       let content = '';
@@ -151,12 +150,19 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
       let stdoutLineBuf = '';
       let rawEventsCount = 0;
       let exactUsage: DriverUsageInfo | undefined;
+      let fatalStreamError: string | undefined;
+      let exited = false;
       let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      child.on('exit', () => {
+        exited = true;
+      });
 
       const finish = (err?: Error, code = 0) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         if (signal) signal.removeEventListener('abort', onAbort);
         if (err) {
           reject(err);
@@ -187,10 +193,7 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
       };
 
       const onAbort = () => {
-        child.kill('SIGTERM');
-        setTimeout(() => {
-          if (!child.killed) child.kill('SIGKILL');
-        }, 1500);
+        terminateProcessTree(child, () => exited, 1200);
         finish(new Error('任务已被用户中止'));
       };
 
@@ -202,8 +205,8 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
         signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      const timer = setTimeout(() => {
-        child.kill('SIGTERM');
+      timer = setTimeout(() => {
+        terminateProcessTree(child, () => exited, 1200);
         finish(new Error(`${agent.name} 执行超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`));
       }, timeoutMs);
 
@@ -214,6 +217,9 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
         if (parsed.thinkingDelta) {
           thinking += parsed.thinkingDelta;
           onDelta?.({ thinkingDelta: parsed.thinkingDelta });
+        }
+        if (parsed.fatalError) {
+          fatalStreamError = parsed.fatalError;
         }
         if (parsed.usage) {
           if (!exactUsage) {
@@ -280,16 +286,30 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
       });
 
       child.on('error', (err) => {
+        exited = true;
         finish(new Error(`启动 ${agent.name} (${agent.command}) 失败：${err.message}`));
       });
 
-      child.on('close', (code) => {
+      child.on('close', (code, exitSignal) => {
+        exited = true;
         if (stdoutLineBuf.trim() && agent.outputParser !== 'plain_text') {
           processLine(stdoutLineBuf);
         }
-        const exitCode = code ?? 0;
-        if (exitCode !== 0 && !content.trim() && !lastSnapshot.trim() && !rawStdoutFallback.trim()) {
-          finish(new Error(formatCliFailureMessage(agent.name, exitCode, stderrBuf)), exitCode);
+        if (exitSignal) {
+          finish(new Error(`${agent.name} 进程被信号 ${exitSignal} 意外终止`));
+          return;
+        }
+        const exitCode = code ?? -1;
+        // 只要进程非零退出或流中显式上报了 turn.failed / error，绝不因已有部分正文而误判成功
+        if (exitCode !== 0) {
+          const detail = fatalStreamError
+            ? `${formatCliFailureMessage(agent.name, exitCode, stderrBuf)}（${fatalStreamError}）`
+            : formatCliFailureMessage(agent.name, exitCode, stderrBuf || rawStdoutFallback);
+          finish(new Error(detail), exitCode);
+          return;
+        }
+        if (fatalStreamError) {
+          finish(new Error(`${agent.name} 执行失败：${fatalStreamError}`), 1);
           return;
         }
         finish(undefined, exitCode);

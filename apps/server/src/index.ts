@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import cors from '@fastify/cors';
@@ -100,13 +101,41 @@ async function bootstrapAgentsIfEmpty(db: AmDatabase) {
   }
 }
 
-export async function createServer(options?: { dataDir?: string; enableScheduler?: boolean }) {
+/** 仅允许本机环回 Origin，阻断公网任意网页跨域访问本地守护服务 */
+function isAllowedLocalOrigin(origin?: string): boolean {
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function safeTokenEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export async function createServer(options?: {
+  dataDir?: string;
+  enableScheduler?: boolean;
+  authToken?: string;
+}) {
   const db = new AmDatabase(options?.dataDir);
   const hub = new EventHub();
   const orchestrator = new RoomOrchestrator(db, hub);
   const attachments = new AttachmentStore(db.dataDir);
+  const authToken = options?.authToken ?? (process.env.AM_AUTH_TOKEN?.trim() || undefined);
 
   await bootstrapAgentsIfEmpty(db);
+  // 启动时自动对账上次进程异常退出遗留的僵尸运行状态
+  orchestrator.reconcileStaleRooms();
 
   /** 统一的建群辅助方法（供用户手动建群与定时例行任务触发共同调用） */
   const createAndLaunchRoom = async (
@@ -117,8 +146,12 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     const workspaceDir = body.workspaceDir ? expandHomePath(body.workspaceDir.trim()) : '';
 
     let worktreeInfo: { worktreePath: string; worktreeBranch: string; baseBranch: string } | null = null;
-    if (body.useWorktree && workspaceDir) {
-      worktreeInfo = await createRoomWorktree(workspaceDir, roomId, db.dataDir).catch(() => null);
+    if (body.useWorktree) {
+      if (!workspaceDir) {
+        throw new Error('开启 Git Worktree 隔离前请先绑定本地项目 Git 目录');
+      }
+      // 显式抛错阻塞，绝不在隔离创建失败时静默回退直接修改原目录
+      worktreeInfo = await createRoomWorktree(workspaceDir, roomId, db.dataDir);
     }
 
     const room = db.saveRoom({
@@ -170,35 +203,40 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     return db.getRoom(room.id) ?? room;
   };
 
-  // 启动定时例行任务调度器
-  const scheduler = new RoutineScheduler(db, hub, async (routine) => {
-    const validMembers = routine.memberIds.filter((id) => Boolean(db.getAgent(id)));
-    const fallbackMembers = db
-      .listAgents()
-      .filter((a) => a.enabled)
-      .slice(0, 2)
-      .map((a) => a.id);
-    const memberIds = validMembers.length > 0 ? validMembers : fallbackMembers;
-    if (memberIds.length === 0) {
-      throw new Error('例行任务未配置可用的本机 CLI 成员');
-    }
-    const stamp = new Date().toLocaleString('zh-CN', {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    return createAndLaunchRoom({
-      title: `[例行] ${routine.name} (${stamp})`,
-      objective: routine.objective,
-      workspaceDir: routine.workspaceDir,
-      useWorktree: routine.useWorktree,
-      memberIds,
-      routineId: routine.id,
-      autoStartNegotiation: true,
-      autoApprove: routine.approvalPolicy === 'auto_execute',
-    });
-  });
+  // 启动定时例行任务调度器（传入房间运行态检测避免上一轮未结束时重复拉群）
+  const scheduler = new RoutineScheduler(
+    db,
+    hub,
+    async (routine) => {
+      const validMembers = routine.memberIds.filter((id) => Boolean(db.getAgent(id)));
+      const fallbackMembers = db
+        .listAgents()
+        .filter((a) => a.enabled)
+        .slice(0, 2)
+        .map((a) => a.id);
+      const memberIds = validMembers.length > 0 ? validMembers : fallbackMembers;
+      if (memberIds.length === 0) {
+        throw new Error('例行任务未配置可用的本机 CLI 成员');
+      }
+      const stamp = new Date().toLocaleString('zh-CN', {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      return createAndLaunchRoom({
+        title: `[例行] ${routine.name} (${stamp})`,
+        objective: routine.objective,
+        workspaceDir: routine.workspaceDir,
+        useWorktree: routine.useWorktree,
+        memberIds,
+        routineId: routine.id,
+        autoStartNegotiation: true,
+        autoApprove: routine.approvalPolicy === 'auto_execute',
+      });
+    },
+    (roomId) => orchestrator.isRunning(roomId),
+  );
 
   if (options?.enableScheduler !== false) {
     scheduler.start();
@@ -209,8 +247,33 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     scheduler.stop();
   });
 
-  await app.register(cors, { origin: true });
+  await app.register(cors, {
+    origin: (origin, cb) => {
+      cb(null, isAllowedLocalOrigin(origin));
+    },
+  });
   await app.register(websocket);
+
+  // 本机会话鉴权（Desktop 启动时自动注入随机 AM_AUTH_TOKEN，阻断跨站恶意请求本地 API/WS）
+  if (authToken) {
+    app.addHook('onRequest', async (req, reply) => {
+      const pathname = req.url.split('?')[0];
+      if (!pathname.startsWith('/api/') && pathname !== '/ws') return;
+      if (pathname === '/api/health') return;
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+      if (!isAllowedLocalOrigin(origin)) {
+        return reply.code(403).send({ error: '禁止非本机来源访问控制接口' });
+      }
+      const headerToken =
+        typeof req.headers['x-am-token'] === 'string' ? req.headers['x-am-token'].trim() : '';
+      const queryObj = (req.query ?? {}) as Record<string, unknown>;
+      const queryToken = typeof queryObj.token === 'string' ? queryObj.token.trim() : '';
+      const supplied = headerToken || queryToken;
+      if (!supplied || !safeTokenEquals(supplied, authToken)) {
+        return reply.code(401).send({ error: '缺少或无效的本机会话凭证' });
+      }
+    });
+  }
 
   // ==================== 健康检查 ====================
   app.get('/api/health', async () => ({
@@ -218,7 +281,12 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     name: 'Agent Manager (AM)',
     version: '0.2.0',
     dataDir: db.dataDir,
-    defaultWorkspaceDir: process.cwd() === '/' ? '' : process.cwd(),
+    defaultWorkspaceDir:
+      process.env.AM_DEFAULT_WORKSPACE !== undefined
+        ? process.env.AM_DEFAULT_WORKSPACE
+        : process.cwd() === '/'
+          ? ''
+          : process.cwd(),
   }));
 
   // ==================== WebSocket 实时事件流 ====================
@@ -372,10 +440,21 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
 
       let yamlPath: string | undefined;
       if (saveYaml) {
-        const dir = path.join(db.dataDir, 'adapters');
+        const dir = path.resolve(db.dataDir, 'adapters');
         await fs.mkdir(dir, { recursive: true });
-        yamlPath = path.join(dir, `${suggestion.slug}.yaml`);
-        await fs.writeFile(yamlPath, YAML.stringify(suggestion), 'utf8');
+        const safeSlug = String(suggestion.slug)
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-_]/g, '-');
+        if (!safeSlug) {
+          return reply.code(422).send({ error: '生成的适配器 slug 不合法，无法写入 YAML' });
+        }
+        const candidatePath = path.resolve(dir, `${safeSlug}.yaml`);
+        if (!candidatePath.startsWith(`${dir}${path.sep}`)) {
+          return reply.code(400).send({ error: '检测到非法适配器文件路径' });
+        }
+        yamlPath = candidatePath;
+        await fs.writeFile(yamlPath, YAML.stringify({ ...suggestion, slug: safeSlug }), 'utf8');
       }
 
       return { suggestion, yamlPath, rawOutput: runRes.content };
@@ -426,7 +505,11 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     if (!target) return reply.code(404).send({ error: '附件预览不存在' });
     try {
       const buf = await fs.readFile(target.path);
-      return reply.type(target.mimeType).send(buf);
+      return reply
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Security-Policy', "default-src 'none'; sandbox")
+        .type(target.mimeType)
+        .send(buf);
     } catch {
       return reply.code(404).send({ error: '原文件已不存在' });
     }
@@ -444,8 +527,22 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     if (!Array.isArray(body.memberIds) || body.memberIds.length === 0) {
       return reply.code(400).send({ error: '请至少选择 1 位 CLI 成员进群' });
     }
-    const room = await createAndLaunchRoom(body);
-    return reply.code(201).send({ room });
+    try {
+      // 公开建群接口显式白名单字段，严禁透传例行任务专用的 autoApprove / routineId
+      const room = await createAndLaunchRoom({
+        title: body.title,
+        objective: body.objective,
+        workspaceDir: body.workspaceDir,
+        useWorktree: Boolean(body.useWorktree),
+        memberIds: body.memberIds,
+        facilitatorId: body.facilitatorId,
+        autoStartNegotiation: body.autoStartNegotiation,
+        attachments: body.attachments,
+      });
+      return reply.code(201).send({ room });
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.get<{ Params: { id: string } }>('/api/rooms/:id', async (req, reply) => {
@@ -478,7 +575,7 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     const existing = db.getRoom(req.params.id);
     if (!existing) return reply.code(404).send({ error: '任务群不存在' });
     if (orchestrator.isRunning(req.params.id)) {
-      orchestrator.pauseRoom(req.params.id);
+      await orchestrator.pauseRoom(req.params.id);
     }
     await cleanupRoomWorktree(existing);
     db.deleteRoom(req.params.id);
@@ -498,6 +595,9 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     async (req, reply) => {
       const room = db.getRoom(req.params.id);
       if (!room) return reply.code(404).send({ error: '任务群不存在' });
+      if (orchestrator.isRunning(room.id)) {
+        return reply.code(409).send({ error: '该任务群正在执行中，请先暂停后再执行合并' });
+      }
       try {
         const result = await mergeRoomWorktree(room, req.body?.commitMessage);
         return result;
@@ -536,7 +636,7 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
         return reply.code(400).send({ error: '请提供有效的成员列表 memberIds' });
       }
       try {
-        const room = orchestrator.updateMembers(
+        const room = await orchestrator.updateMembers(
           req.params.id,
           req.body.memberIds,
           Boolean(req.body?.renegotiate),
@@ -574,7 +674,7 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
 
   app.post<{ Params: { id: string } }>('/api/rooms/:id/pause', async (req, reply) => {
     try {
-      const room = orchestrator.pauseRoom(req.params.id);
+      const room = await orchestrator.pauseRoom(req.params.id);
       return { ok: true, room };
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });

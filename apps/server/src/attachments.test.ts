@@ -48,6 +48,18 @@ test('AttachmentStore 支持零拷贝本机路径引用（表格/文件夹）与
     assert.ok(folderItem && folderItem.fileCount === 1);
     assert.ok(imgItem && imgItem.previewUrl?.startsWith('/api/attachments/preview/'));
     assert.ok(store.getPreviewTarget(imgItem.id));
+
+    // 3. 验证顶层目录名包含 .. 时不会发生路径穿越，安全限制在附件目录内
+    const safeUpload = await store.saveUploadedBatch('room_demo', [
+      {
+        name: 'note.txt',
+        relativePath: '../escape/note.txt',
+        mimeType: 'text/plain',
+        dataBase64: Buffer.from('safe').toString('base64'),
+      },
+    ]);
+    assert.equal(safeUpload.length, 1);
+    assert.ok(safeUpload[0].storedPath.startsWith(path.join(baseDir, 'am-data', 'attachments')));
   } finally {
     await fs.rm(baseDir, { recursive: true, force: true });
   }

@@ -193,9 +193,12 @@ export function App() {
   const [attachError, setAttachError] = useState<string | null>(null);
   const [chatDragging, setChatDragging] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [sending, setSending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
   const filePickerRef = useRef<HTMLInputElement>(null);
   const folderPickerRef = useRef<HTMLInputElement>(null);
   const chatDragDepthRef = useRef(0);
@@ -241,14 +244,20 @@ export function App() {
     setGitLoading(true);
     try {
       const res = await api.getRoomGit(roomId);
+      // 防止快切房间时旧请求的响应覆盖新房间状态
+      if (activeRoomIdRef.current !== roomId) return;
       setGitStatus(res.git);
     } finally {
-      setGitLoading(false);
+      if (activeRoomIdRef.current === roomId) {
+        setGitLoading(false);
+      }
     }
   }, []);
 
   const loadRoomDetail = useCallback(async (roomId: string) => {
     const detail = await api.getRoomDetail(roomId);
+    // 防止快切房间时旧房间详情回写覆盖当前房间画面
+    if (activeRoomIdRef.current !== roomId) return;
     setMessages(detail.messages);
     setArtifacts(detail.artifacts);
     setRoomUsage(detail.usage);
@@ -262,6 +271,7 @@ export function App() {
 
   useEffect(() => {
     if (activeRoomId) {
+      isNearBottomRef.current = true;
       setSelectedArtifact(null);
       setGitNotice(null);
       void loadRoomDetail(activeRoomId);
@@ -379,7 +389,11 @@ export function App() {
       }
       if (evt.type === 'message:completed') {
         if (evt.message.roomId !== activeRoomIdRef.current) return;
-        setMessages((prev) => prev.map((m) => (m.id === evt.message.id ? evt.message : m)));
+        setMessages((prev) =>
+          prev.some((m) => m.id === evt.message.id)
+            ? prev.map((m) => (m.id === evt.message.id ? evt.message : m))
+            : [...prev, evt.message],
+        );
         return;
       }
       if (evt.type === 'artifact:created') {
@@ -388,11 +402,19 @@ export function App() {
           prev.some((a) => a.id === evt.artifact.id) ? prev : [...prev, evt.artifact],
         );
       }
+    }, () => {
+      // WebSocket 断线重连后自动拉取最新快照，补齐断开期间遗漏的房间与消息状态
+      void loadBootstrap();
+      if (activeRoomIdRef.current) {
+        void loadRoomDetail(activeRoomIdRef.current);
+      }
     });
-  }, [refreshGit]);
+  }, [refreshGit, loadBootstrap, loadRoomDetail]);
 
   useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (isNearBottomRef.current) {
+      chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [messages.length, messages[messages.length - 1]?.content]);
 
   const activeRoom = useMemo(
@@ -617,13 +639,22 @@ export function App() {
   };
 
   const handleSend = async (renegotiate = false) => {
-    if (!activeRoom || (!inputText.trim() && pendingAttachments.length === 0)) return;
+    if (!activeRoom || sending || (!inputText.trim() && pendingAttachments.length === 0)) return;
     const text = inputText.trim();
     const toSend = pendingAttachments;
-    setInputText('');
-    setPendingAttachments([]);
+    setSending(true);
     setAttachError(null);
-    await api.sendMessage(activeRoom.id, text, renegotiate, toSend);
+    try {
+      await api.sendMessage(activeRoom.id, text, renegotiate, toSend);
+      // 仅在发送成功后清空草稿，避免网络/接口失败导致刚写的长指令丢失
+      setInputText('');
+      setPendingAttachments([]);
+      isNearBottomRef.current = true;
+    } catch (err) {
+      setAttachError(`发送失败（草稿已保留）：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSending(false);
+    }
   };
 
   const handleChatDrop = async (e: React.DragEvent) => {
@@ -1208,8 +1239,15 @@ export function App() {
               </div>
             </header>
 
-            {/* 群聊消息流 */}
-            <div className="flex-1 overflow-y-auto px-5 py-4">
+            {/* 群聊消息流（智能贴底：用户上翻历史时不被流式输出强行拉回底部） */}
+            <div
+              ref={chatScrollRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 120;
+              }}
+              className="flex-1 overflow-y-auto px-5 py-4"
+            >
               <div className="mx-auto max-w-4xl space-y-4">
                 {messages.map((msg) => {
                   if (msg.kind === 'plan_card' && msg.metadata?.plan) {
@@ -1662,18 +1700,20 @@ export function App() {
                     onChange={(e) => setInputText(e.target.value)}
                     onPaste={(e) => void handleChatPaste(e)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
+                      // 严防中文/日文输入法选词回车误触，且改为 ⌘+Enter / Ctrl+Enter 发送、Enter 正常换行
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                         e.preventDefault();
                         void handleSend(false);
                       }
                     }}
-                    placeholder="在群里说话，或直接拖入文件/照片/表格/文件夹、Cmd+V 粘贴截图（用 @codex / @antigravity 定向提问）…"
+                    placeholder={`在群里说话（Enter 换行，${isMac ? '⌘+Enter' : 'Ctrl+Enter'} 发送；可拖入文件/照片/表格/文件夹或 @成员）…`}
                     className="flex-1 resize-none rounded-2xl border border-[#E2D6C7] bg-[#FCF9F4] px-3.5 py-2.5 text-sm text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:bg-white focus:outline-none"
                   />
                   {activeRoom.status === 'pending_approval' && (
                     <button
                       onClick={() => void handleSend(true)}
-                      disabled={!inputText.trim() && pendingAttachments.length === 0}
+                      disabled={sending || (!inputText.trim() && pendingAttachments.length === 0)}
                       className="rounded-2xl border border-[#F2C98A] bg-[#FEF5E2] px-3.5 py-2.5 text-xs font-semibold text-[#B86A14] hover:bg-[#FDEBC7] disabled:opacity-40"
                     >
                       按意见重议
@@ -1681,10 +1721,15 @@ export function App() {
                   )}
                   <button
                     onClick={() => void handleSend(false)}
-                    disabled={!inputText.trim() && pendingAttachments.length === 0}
+                    disabled={sending || (!inputText.trim() && pendingAttachments.length === 0)}
+                    title={`发送消息（${isMac ? '⌘+Enter' : 'Ctrl+Enter'}）`}
                     className="flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-40"
                   >
-                    <Send className="h-3.5 w-3.5" /> 发送
+                    <Send className="h-3.5 w-3.5" />
+                    <span>{sending ? '发送中…' : '发送'}</span>
+                    <span className="rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
+                      {isMac ? '⌘↩' : '⌃↩'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1898,6 +1943,11 @@ export function App() {
                             )}
                             {s.status === 'done' && (
                               <CheckCircle2 className="h-3.5 w-3.5 text-[#35855E]" />
+                            )}
+                            {s.status === 'failed' && (
+                              <span className="rounded-md bg-[#FFF0F0] px-1.5 py-0.5 text-[10px] font-semibold text-[#C94B4B]">
+                                失败
+                              </span>
                             )}
                             {s.status === 'pending' && (
                               <span className="text-[10px] text-[#9E8B7C]">待开始</span>

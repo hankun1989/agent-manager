@@ -15,10 +15,12 @@ export function computeNextRunAt(
     return new Date(base.getTime() + mins * 60_000).toISOString();
   }
 
-  // daily_time 格式 "HH:MM"（本地时间）
+  // daily_time 格式 "HH:MM"（本地时间；严格保留 00 点与 00 分，避免 0 || 9 的假值误判）
   const [hhRaw, mmRaw] = scheduleValue.split(':');
-  const hh = Math.min(23, Math.max(0, Number.parseInt(hhRaw ?? '9', 10) || 9));
-  const mm = Math.min(59, Math.max(0, Number.parseInt(mmRaw ?? '0', 10) || 0));
+  const hhParsed = Number.parseInt(hhRaw ?? '', 10);
+  const mmParsed = Number.parseInt(mmRaw ?? '', 10);
+  const hh = Number.isFinite(hhParsed) ? Math.min(23, Math.max(0, hhParsed)) : 9;
+  const mm = Number.isFinite(mmParsed) ? Math.min(59, Math.max(0, mmParsed)) : 0;
   const next = new Date(base.getTime());
   next.setHours(hh, mm, 0, 0);
   if (next.getTime() <= base.getTime()) {
@@ -40,6 +42,7 @@ export class RoutineScheduler {
     private db: AmDatabase,
     private hub: EventHub,
     private onTrigger: RoutineTriggerHandler,
+    private isRoomRunning?: (roomId: string) => boolean,
   ) {}
 
   start(pollMs = 30_000) {
@@ -63,6 +66,8 @@ export class RoutineScheduler {
     for (const r of routines) {
       if (!r.enabled || !r.nextRunAt) continue;
       if (this.runningIds.has(r.id)) continue;
+      // 若上一轮由该例行任务拉起的房间仍在运行，跳过本次定时重入，避免叠罗汉并发
+      if (r.lastRoomId && this.isRoomRunning?.(r.lastRoomId)) continue;
       const due = new Date(r.nextRunAt).getTime();
       if (!Number.isNaN(due) && due <= now) {
         await this.triggerNow(r.id).catch(() => {});
@@ -82,11 +87,16 @@ export class RoutineScheduler {
     try {
       const room = await this.onTrigger(routine);
       const nowIso = new Date().toISOString();
+      // 回写前重新读取最新记录，避免覆盖触发期间用户做的停用或删除
+      const latest = this.db.getRoutine(routineId);
+      if (!latest) {
+        return { routine, room };
+      }
       const updated: RoutineTask = {
-        ...routine,
+        ...latest,
         lastRunAt: nowIso,
         lastRoomId: room.id,
-        nextRunAt: computeNextRunAt(routine.scheduleKind, routine.scheduleValue),
+        nextRunAt: computeNextRunAt(latest.scheduleKind, latest.scheduleValue),
         updatedAt: nowIso,
       };
       this.db.saveRoutine(updated);

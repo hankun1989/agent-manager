@@ -36,17 +36,20 @@ export async function createRoomWorktree(
   workspaceDir: string,
   roomId: string,
   dataDir: string,
-): Promise<{ worktreePath: string; worktreeBranch: string; baseBranch: string } | null> {
+): Promise<{ worktreePath: string; worktreeBranch: string; baseBranch: string }> {
   const info = await detectGitRepo(workspaceDir);
   if (!info.isGitRepo || !info.repoRoot || !info.currentBranch) {
-    return null;
+    throw new Error(`目录「${workspaceDir}」不是有效的 Git 仓库，无法创建独立 Worktree 隔离`);
+  }
+  if (info.currentBranch === 'HEAD') {
+    throw new Error('当前 Git 仓库处于游离 HEAD（detached HEAD）状态，请先切到具体分支再开启 Worktree 隔离');
   }
 
   // 确认仓库至少已有 1 次提交（空仓库无法拉出 worktree）
   try {
     await runGit(info.repoRoot, ['rev-parse', '--verify', 'HEAD']);
   } catch {
-    return null;
+    throw new Error('当前 Git 仓库尚无任何提交（空仓库），请先完成首次 commit 再开启 Worktree 隔离');
   }
 
   const worktreesBase = path.join(dataDir, 'worktrees');
@@ -62,16 +65,23 @@ export async function createRoomWorktree(
   };
 }
 
-/** 清理任务群绑定的 Git Worktree 目录（静默容错） */
+/** 清理任务群绑定的 Git Worktree 目录（并尝试安全清理已合并的孤立分支） */
 export async function cleanupRoomWorktree(room: Room): Promise<void> {
   if (!room.worktreePath || !room.workspaceDir) return;
+  const info = await detectGitRepo(room.workspaceDir);
   try {
-    const info = await detectGitRepo(room.workspaceDir);
     if (info.isGitRepo && info.repoRoot) {
       await runGit(info.repoRoot, ['worktree', 'remove', '--force', room.worktreePath]);
     }
   } catch {
     await fs.rm(room.worktreePath, { recursive: true, force: true }).catch(() => {});
+  }
+  if (info.isGitRepo && info.repoRoot) {
+    await runGit(info.repoRoot, ['worktree', 'prune']).catch(() => {});
+    // 使用 -d 安全删分支：仅当分支已合并时才清理，未合并成果仍保留在 Git 分支中不丢代码
+    if (room.worktreeBranch) {
+      await runGit(info.repoRoot, ['branch', '-d', room.worktreeBranch]).catch(() => {});
+    }
   }
 }
 
@@ -139,13 +149,13 @@ export async function getRoomGitStatus(room: Room): Promise<RoomGitStatus> {
     if (unstaged) diffParts.push(unstaged);
   }
 
-  // 把新建未追踪的小文件也拼入可读 Diff 预览
+  // 把新建未追踪的小文件也拼入可读 Diff 预览（使用 lstat 跳过符号链接，避免越界读盘）
   const untracked = changedFiles.filter((f) => f.status === '??').slice(0, 8);
   for (const file of untracked) {
     try {
       const fullPath = path.join(effectiveDir, file.path);
-      const stat = await fs.stat(fullPath);
-      if (stat.isFile() && stat.size <= 32 * 1024) {
+      const stat = await fs.lstat(fullPath);
+      if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= 32 * 1024) {
         const body = await fs.readFile(fullPath, 'utf8');
         const preview = body
           .split('\n')
@@ -187,8 +197,21 @@ export async function mergeRoomWorktree(
   if (!room.worktreePath || !room.worktreeBranch || !room.baseBranch || !room.workspaceDir) {
     throw new Error('当前任务群未启用独立 Git Worktree 隔离，无需跨分支合并');
   }
+  if (room.baseBranch === 'HEAD') {
+    throw new Error('基础分支为游离 HEAD，无法自动执行跨分支合并，请手动处理');
+  }
 
-  // 1. 如 Worktree 中有未提交改动，先提交到独立分支
+  // 1. 前置校验主仓库干净度（在改动 Worktree 提交前就拦截，避免失败后留下多余提交）
+  const mainInfo = await detectGitRepo(room.workspaceDir);
+  if (!mainInfo.isGitRepo || !mainInfo.repoRoot) {
+    throw new Error('原工作区不是有效的 Git 仓库');
+  }
+  const mainDirty = await runGit(mainInfo.repoRoot, ['status', '--porcelain']);
+  if (mainDirty.trim()) {
+    throw new Error('主工作区存在未提交改动，请先 commit 或 stash 后再执行一键合并');
+  }
+
+  // 2. 如 Worktree 中有未提交改动，提交到独立分支
   const wtStatus = await runGit(room.worktreePath, ['status', '--porcelain']);
   if (wtStatus.trim()) {
     await runGit(room.worktreePath, ['add', '-A']);
@@ -204,16 +227,6 @@ export async function mergeRoomWorktree(
   ]);
   if ((Number(aheadStr.trim()) || 0) === 0) {
     return { merged: false, message: 'Worktree 分支目前没有新的代码变更需要合并' };
-  }
-
-  // 2. 检查主仓库是否干净，防止覆盖用户未提交的本地修改
-  const mainInfo = await detectGitRepo(room.workspaceDir);
-  if (!mainInfo.isGitRepo || !mainInfo.repoRoot) {
-    throw new Error('原工作区不是有效的 Git 仓库');
-  }
-  const mainDirty = await runGit(mainInfo.repoRoot, ['status', '--porcelain']);
-  if (mainDirty.trim()) {
-    throw new Error('主工作区存在未提交改动，请先 commit 或 stash 后再执行一键合并');
   }
 
   // 3. 在主仓库执行 --no-ff 合并，冲突时自动回滚保持主分支干净

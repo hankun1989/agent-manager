@@ -14,6 +14,8 @@ export interface ParsedLineDelta {
   finalSnapshot?: string;
   /** 若该事件包含 CLI 原生返回的精确 Token 用量，则提取出来 */
   usage?: DriverUsageInfo;
+  /** 若该事件明确表示本轮协议/执行失败（如 turn.failed / error），用于阻断误判为完成 */
+  fatalError?: string;
   recognized: boolean;
 }
 
@@ -159,7 +161,7 @@ export function parseCodexJsonlLine(line: string): ParsedLineDelta {
     if (usage) return { usage, recognized: true };
   }
 
-  // 错误事件
+  // 错误事件：既写入思考/日志轨迹，也标记 fatalError 避免上层误判为正常完成
   if (type === 'error' || type === 'turn.failed') {
     const msg =
       typeof evt.message === 'string'
@@ -167,9 +169,12 @@ export function parseCodexJsonlLine(line: string): ParsedLineDelta {
         : typeof (evt.error as Record<string, unknown> | undefined)?.message === 'string'
           ? String((evt.error as Record<string, unknown>).message)
           : '';
-    if (msg) {
-      return { thinkingDelta: `[事件提示] ${msg}\n`, recognized: true };
-    }
+    const errText = msg || `Codex 回合异常终止 (${type})`;
+    return {
+      thinkingDelta: `[事件提示] ${errText}\n`,
+      fatalError: errText,
+      recognized: true,
+    };
   }
 
   return { recognized: true };
@@ -193,9 +198,22 @@ export function parseMuseJsonlLine(line: string): ParsedLineDelta {
   const type = String(evt.type ?? evt.event ?? '').toLowerCase();
   const inlineUsage = extractUsageObject(evt.usage ?? (evt.metrics as Record<string, unknown> | undefined)?.usage);
 
+  // 明确错误事件
+  if (type === 'error' || type === 'failed' || type === 'turn.failed') {
+    const errObj = evt.error as Record<string, unknown> | undefined;
+    const msg =
+      extractTextField(evt.message ?? evt.data ?? errObj?.message ?? evt.error) ||
+      `CLI 事件流报错 (${type})`;
+    return {
+      thinkingDelta: `[事件提示] ${msg}\n`,
+      fatalError: msg,
+      recognized: true,
+    };
+  }
+
   // 思考/工具调用类事件
   if (type.includes('thought') || type.includes('reasoning') || type.includes('thinking')) {
-    const text = extractTextField(evt.delta ?? evt.text ?? evt.content);
+    const text = extractTextField(evt.data ?? evt.delta ?? evt.text ?? evt.content);
     return { thinkingDelta: text ? text : undefined, recognized: true };
   }
 
@@ -207,9 +225,9 @@ export function parseMuseJsonlLine(line: string): ParsedLineDelta {
     return { recognized: true };
   }
 
-  // 正文增量
-  if (type.includes('delta') || type.includes('chunk') || type.includes('token')) {
-    const text = extractTextField(evt.delta ?? evt.text ?? evt.content);
+  // 正文增量（支持通用 chunk/delta 及 Grok streaming-json 的 text 事件）
+  if (type.includes('delta') || type.includes('chunk') || type.includes('token') || type === 'text') {
+    const text = extractTextField(evt.data ?? evt.delta ?? evt.text ?? evt.content);
     return { contentDelta: text || undefined, recognized: true };
   }
 

@@ -236,20 +236,33 @@ export class AttachmentStore {
 
     const items: AttachmentItem[] = [];
 
-    // 1. 落盘每个递归拖入的文件夹
-    for (const [folderName, groupFiles] of folderGroups) {
+    // 1. 落盘每个递归拖入的文件夹（严格防御目录名与相对路径穿越）
+    for (const [rawFolderName, groupFiles] of folderGroups) {
       const id = `att_${nanoid(10)}`;
+      const cleanFolderName = path
+        .basename(rawFolderName.replace(/\\/g, '/'))
+        .replace(/[\\/:*?"<>|]/g, '_');
+      const folderName =
+        !cleanFolderName || cleanFolderName === '.' || cleanFolderName === '..'
+          ? 'folder'
+          : cleanFolderName;
       const batchRoot = path.join(this.baseDir, safeScope, id);
-      const folderRoot = path.join(batchRoot, folderName);
+      const folderRoot = path.resolve(batchRoot, folderName);
       await fs.mkdir(folderRoot, { recursive: true });
 
       let totalSize = 0;
       const sampleFiles: string[] = [];
 
       for (const gf of groupFiles) {
-        const relInside = (gf.relativePath || gf.name).split('/').slice(1).join('/') || gf.name;
-        const safeRel = path.normalize(relInside).replace(/^(\.\.(\/|\\|$))+/, '');
-        const dest = path.join(folderRoot, safeRel);
+        const relInside = (gf.relativePath || gf.name).replace(/\\/g, '/').split('/').slice(1).join('/') || gf.name;
+        const safeRel = path
+          .normalize(relInside)
+          .replace(/^(\.\.(\/|\\|$))+/, '')
+          .replace(/^\/+/, '');
+        const dest = path.resolve(folderRoot, safeRel);
+        if (!dest.startsWith(`${folderRoot}${path.sep}`)) {
+          throw new Error(`检测到非法上传路径：${gf.relativePath || gf.name}`);
+        }
         await fs.mkdir(path.dirname(dest), { recursive: true });
         const buf = Buffer.from(gf.dataBase64, 'base64');
         await fs.writeFile(dest, buf);
