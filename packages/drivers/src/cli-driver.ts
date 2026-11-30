@@ -151,10 +151,11 @@ export async function runCliDriver(options: DriverRunOptions): Promise<DriverRun
           if (!exactUsage) {
             exactUsage = { ...parsed.usage };
           } else {
+            // Codex/Muse 在多轮 tool call 时每个 turn.completed 报告本轮增量，需累加统计
             exactUsage = {
-              inputTokens: Math.max(exactUsage.inputTokens, parsed.usage.inputTokens),
-              outputTokens: Math.max(exactUsage.outputTokens, parsed.usage.outputTokens),
-              cachedInputTokens: Math.max(exactUsage.cachedInputTokens, parsed.usage.cachedInputTokens),
+              inputTokens: exactUsage.inputTokens + parsed.usage.inputTokens,
+              outputTokens: exactUsage.outputTokens + parsed.usage.outputTokens,
+              cachedInputTokens: exactUsage.cachedInputTokens + parsed.usage.cachedInputTokens,
               exact: true,
             };
           }

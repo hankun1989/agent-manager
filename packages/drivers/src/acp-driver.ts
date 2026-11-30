@@ -158,6 +158,18 @@ export async function runAcpDriver(options: DriverRunOptions): Promise<DriverRun
         const update = (msg.params.update ?? msg.params) as Record<string, unknown>;
         const updateType = String(update.sessionUpdate ?? update.type ?? '');
 
+        const updateUsage = extractUsageObject(update.usage);
+        if (updateUsage) {
+          exactUsage = exactUsage
+            ? {
+                inputTokens: exactUsage.inputTokens + updateUsage.inputTokens,
+                outputTokens: exactUsage.outputTokens + updateUsage.outputTokens,
+                cachedInputTokens: exactUsage.cachedInputTokens + updateUsage.cachedInputTokens,
+                exact: true,
+              }
+            : { ...updateUsage };
+        }
+
         if (updateType === 'agent_message_chunk') {
           const chunkObj = update.content as Record<string, unknown> | undefined;
           const text = typeof chunkObj?.text === 'string' ? chunkObj.text : '';

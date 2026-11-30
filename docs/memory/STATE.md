@@ -1,7 +1,7 @@
 ---
-last_updated_at: 2026-11-30T18:30:35+08:00
+last_updated_at: 2026-11-30T18:42:20+08:00
 last_updated_by: antigravity
-last_synced_commit: 479732a
+last_synced_commit: 0e9077a
 branch: main
 ---
 
@@ -26,4 +26,5 @@ branch: main
 ## 最近变更摘要
 - `5cbd6ae`：Phase 1 MVP
 - `479732a`：Git Worktree 隔离合并 + 长期记忆 + 定时例行任务 + CLI 用量统计 + Electron 桌面壳
-- 本次提交：温暖明亮家庭客厅风 UI + 各 CLI 品牌 Logo + 极速并行协商优化 + ACP/CLI 异常处理加固（7/7 自动化测试通过 + 浏览器真机 18.2s 实测通过）。
+- `0e9077a`：温暖明亮家庭客厅风 UI + 各 CLI 品牌 Logo + 极速并行协商优化 + ACP/CLI 异常处理加固（7/7 测试通过 + 18.2s 实测通过）。
+- 本次提交：复测核对 Codex 原生 `turn.completed.usage` 后修复多轮 `turn` 用量累加逻辑、ACP `session/update` 用量监听，以及前端精准拆分「新增输入 + 缓存命中」展示。

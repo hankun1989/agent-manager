@@ -127,7 +127,9 @@ export function UsageSummaryCard({ usage, agentById, compact = false, title }: P
               <div className="flex justify-between text-[10px] text-[#8C7767]">
                 <span>
                   入 {fmtTokens(item.inputTokens)}
-                  {item.cachedInputTokens > 0 ? `（缓存 ${fmtTokens(item.cachedInputTokens)}）` : ''}
+                  {item.cachedInputTokens > 0
+                    ? `（新 ${fmtTokens(Math.max(0, item.inputTokens - item.cachedInputTokens))} + 缓存 ${fmtTokens(item.cachedInputTokens)}）`
+                    : ''}
                   {' · '}出 {fmtTokens(item.outputTokens)}
                 </span>
                 <span>{pct}%</span>
