@@ -1,7 +1,7 @@
 ---
-last_updated_at: 2026-11-30T20:03:00+08:00
+last_updated_at: 2026-11-30T20:10:15+08:00
 last_updated_by: antigravity
-last_synced_commit: 9daf1c0
+last_synced_commit: d97236d
 branch: main
 ---
 
@@ -21,4 +21,5 @@ branch: main
 ## 最近变更摘要
 - `f2a2986`：全窗口拖放 + 零拷贝路径引用 + Antigravity ACP `cachedReadTokens` 精确用量（9/9 测试通过）
 - `9daf1c0`：定制女儿小宇航员高清 Logo 全端装配
-- 本次提交：完成零臃肿 macOS ARM64 独立打包链路（已实产签名通过的 `Agent Manager.app` 与 `Agent-Manager-0.2.0-arm64.dmg`）、补齐 macOS 原生菜单/窗口拖拽与 MIT `LICENSE`。
+- `d97236d`：完成零臃肿 macOS ARM64 独立打包链路与 MIT `LICENSE`。
+- 本次提交：新增 `apps/desktop/scripts/make-apple-icon.swift` 按 Apple HIG 规范生成 1024×1024 透明圆角超椭圆 + 细腻投影图标，重打 `.app`/`.dmg` 并已安装启动 `/Applications/Agent Manager.app` 实测全部接口与 4 大 CLI 全绿通过。
