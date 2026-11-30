@@ -1,5 +1,7 @@
 node_modules/
 dist/
+apps/desktop/bundle/
+apps/desktop/release/
 .am/
 *.db
 *.db-shm

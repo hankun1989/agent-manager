@@ -723,8 +723,10 @@ export async function createServer(options?: { dataDir?: string; enableScheduler
     }
   });
 
-  // 生产模式或 Electron 模式下自动托管 apps/web/dist
-  const webDistDir = path.resolve(import.meta.dirname, '../../web/dist');
+  // 生产模式或 Electron 桌面打包模式下自动托管前端静态资源（支持 AM_WEB_DIST 指定路径）
+  const webDistDir = process.env.AM_WEB_DIST
+    ? path.resolve(process.env.AM_WEB_DIST)
+    : path.resolve(process.cwd(), 'apps/web/dist');
   try {
     await fs.access(webDistDir);
     await app.register(fastifyStatic, { root: webDistDir, prefix: '/' });

@@ -4,12 +4,16 @@
   "private": true,
   "type": "module",
   "main": "./src/main.mjs",
-  "description": "Agent Manager (AM) Electron 桌面端外壳（复用 @am/server 与 @am/web）",
+  "description": "Agent Manager (AM) — 本地多 CLI 动态协商工作群 macOS 桌面端",
+  "author": "Agent Manager Contributors",
+  "license": "MIT",
   "scripts": {
+    "stage": "node scripts/stage-bundle.mjs",
     "start": "electron .",
-    "dev": "AM_DESKTOP_URL=http://127.0.0.1:5173 electron ."
+    "dev": "AM_DESKTOP_URL=http://127.0.0.1:5173 electron .",
+    "pack:mac": "node scripts/stage-bundle.mjs && node scripts/package-mac.mjs"
   },
   "devDependencies": {
-    "electron": "^35.0.0"
+    "electron": "^35.1.5"
   }
 }

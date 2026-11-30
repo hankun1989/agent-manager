@@ -14,8 +14,9 @@
     "dev": "concurrently -n server,web -c cyan,magenta \"npm run dev -w @am/server\" \"npm run dev -w @am/web\"",
     "dev:server": "npm run dev -w @am/server",
     "dev:web": "npm run dev -w @am/web",
-    "desktop": "npm run build && npm run start -w @am/desktop",
+    "desktop": "npm run build && npm run stage -w @am/desktop && npm run start -w @am/desktop",
     "desktop:dev": "npm run dev -w @am/desktop",
+    "package:mac": "npm run build && npm run pack:mac -w @am/desktop",
     "build": "npm run build -w @am/shared && npm run build -w @am/drivers && npm run build -w @am/server && npm run build -w @am/web",
     "typecheck": "npm run typecheck -w @am/shared && npm run typecheck -w @am/drivers && npm run typecheck -w @am/server && npm run typecheck -w @am/web",
     "test": "npm run test -w @am/drivers && npm run test -w @am/server"

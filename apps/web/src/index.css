@@ -26,6 +26,17 @@
   }
 }
 
+/* Electron macOS 沉浸式无框标题栏拖拽区域 */
+.am-drag-region {
+  -webkit-app-region: drag;
+}
+.am-drag-region button,
+.am-drag-region input,
+.am-drag-region select,
+.am-drag-region a {
+  -webkit-app-region: no-drag;
+}
+
 /* 温暖家庭阅读风 Markdown 排版 */
 .am-markdown {
   font-size: 0.91rem;

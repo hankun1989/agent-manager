@@ -502,8 +502,8 @@ export function App() {
       <aside className="flex w-68 shrink-0 flex-col border-r border-[#E6DBCD] bg-[#F4EDE2]">
         {/* Brand */}
         <div
-          className={`flex items-center justify-between border-b border-[#E6DBCD] px-4 py-3.5 ${
-            window.amDesktop?.platform === 'darwin' ? 'pt-8' : ''
+          className={`am-drag-region flex items-center justify-between border-b border-[#E6DBCD] px-4 py-3.5 ${
+            window.amDesktop?.platform === 'darwin' ? 'pt-9' : ''
           }`}
         >
           <div className="flex items-center gap-2.5">
@@ -760,7 +760,7 @@ export function App() {
         ) : (
           <>
             {/* 顶部群 Header */}
-            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EAE0D3] bg-white/85 px-5 py-3 backdrop-blur-xs">
+            <header className="am-drag-region flex flex-wrap items-center justify-between gap-3 border-b border-[#EAE0D3] bg-white/85 px-5 py-3 backdrop-blur-xs">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="truncate text-sm font-bold text-[#2E221B]">{activeRoom.title}</h2>
