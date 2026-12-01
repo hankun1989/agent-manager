@@ -35,6 +35,7 @@ declare global {
       authToken?: string;
       pickDirectory: () => Promise<string | null>;
       getPathForFile?: (file: File) => string | null;
+      onWindowShown?: (callback: () => void) => () => void;
     };
   }
 }

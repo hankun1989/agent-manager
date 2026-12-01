@@ -23,4 +23,10 @@ contextBridge.exposeInMainWorld('amDesktop', {
       return null;
     }
   },
+  onWindowShown: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = () => callback();
+    ipcRenderer.on('am:window-shown', listener);
+    return () => ipcRenderer.removeListener('am:window-shown', listener);
+  },
 });

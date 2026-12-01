@@ -56,7 +56,16 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, subscribeEvents, syncEventCursor } from './api';
@@ -210,16 +219,32 @@ export function App() {
   const [actionBusy, setActionBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [bootstrapped, setBootstrapped] = useState(false);
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const chatContentRef = useRef<HTMLDivElement>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const showScrollBottomRef = useRef(false);
+  const pendingInstantBottomRoomRef = useRef<string | null>(null);
+  const hydratedRoomDetailRef = useRef<string | null>(null);
   const filePickerRef = useRef<HTMLInputElement>(null);
   const folderPickerRef = useRef<HTMLInputElement>(null);
   const chatDragDepthRef = useRef(0);
   const activeRoomIdRef = useRef<string | null>(null);
   activeRoomIdRef.current = activeRoomId;
+
+  /** 瞬时无动画锚定到对话最底部（用于进群首帧预绘制、流式跟滚与窗口唤醒） */
+  const snapChatToBottomInstant = useCallback(() => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    isNearBottomRef.current = true;
+    if (showScrollBottomRef.current) {
+      showScrollBottomRef.current = false;
+      setShowScrollBottomBtn(false);
+    }
+  }, []);
 
   const loadBootstrap = useCallback(async () => {
     // 首屏仅请求 limit=0 的极轻量自然日聚合摘要（< 1KB），绝不在启动时拉取成百上千条调用流水
@@ -233,16 +258,54 @@ export function App() {
         api.getGlobalUsage(),
         api.getUsageAnalytics(0).catch(() => null),
       ]);
+
+    let initialTargetId = activeRoomIdRef.current;
+    if (!initialTargetId && roomsRes.rooms.length > 0) {
+      let savedId: string | null = null;
+      try {
+        savedId = window.localStorage.getItem('am.activeRoomId');
+      } catch {
+        // ignore
+      }
+      initialTargetId =
+        roomsRes.rooms.find((r) => r.id === savedId)?.id ?? roomsRes.rooms[0].id;
+    }
+
+    // 首屏一次性把上次所在任务群的消息一并拉齐再同帧提交，避免“先空白再跳到顶部往下滑”
+    const initialDetail =
+      !activeRoomIdRef.current && initialTargetId
+        ? await api.getRoomDetail(initialTargetId).catch(() => null)
+        : null;
+
     setDefaultWorkspaceDir(healthRes.defaultWorkspaceDir);
     setAgents(agentsRes.agents);
-    setRooms(roomsRes.rooms);
     setMemories(memRes.memories);
     setRoutines(rtnRes.routines);
     setGlobalUsage(usageRes.usage);
     if (analyticsRes) setUsageAnalytics(analyticsRes);
-    if (!activeRoomIdRef.current && roomsRes.rooms.length > 0) {
-      setActiveRoomId(roomsRes.rooms[0].id);
+
+    if (initialDetail && !activeRoomIdRef.current && initialTargetId) {
+      syncEventCursor(initialDetail.latestSeq);
+      hydratedRoomDetailRef.current = initialTargetId;
+      pendingInstantBottomRoomRef.current = initialTargetId;
+      activeRoomIdRef.current = initialTargetId;
+      setRooms(
+        roomsRes.rooms.map((r) => (r.id === initialDetail.room.id ? initialDetail.room : r)),
+      );
+      setActiveRoomId(initialTargetId);
+      setMessages(initialDetail.messages);
+      setArtifacts(initialDetail.artifacts);
+      setRoomUsage(initialDetail.usage);
+      setRoomActivities(initialDetail.activities ?? []);
+      setCheckpoints(Array.isArray(initialDetail.checkpoints) ? initialDetail.checkpoints : []);
+    } else {
+      setRooms(roomsRes.rooms);
+      if (!activeRoomIdRef.current && initialTargetId) {
+        pendingInstantBottomRoomRef.current = initialTargetId;
+        setActiveRoomId(initialTargetId);
+      }
     }
+    setBootstrapped(true);
   }, []);
 
   const refreshAgents = useCallback(async () => {
@@ -277,11 +340,14 @@ export function App() {
     }
   }, []);
 
-  const loadRoomDetail = useCallback(async (roomId: string) => {
+  const loadRoomDetail = useCallback(async (roomId: string, snapBottom = false) => {
     const detail = await api.getRoomDetail(roomId);
     syncEventCursor(detail.latestSeq);
     // 防止快切房间时旧房间详情回写覆盖当前房间画面
     if (activeRoomIdRef.current !== roomId) return;
+    if (snapBottom) {
+      pendingInstantBottomRoomRef.current = roomId;
+    }
     setMessages(detail.messages);
     setArtifacts(detail.artifacts);
     setRoomUsage(detail.usage);
@@ -296,6 +362,20 @@ export function App() {
     void loadBootstrap();
   }, [loadBootstrap]);
 
+  // 记住用户最后停留的任务群 ID，下次冷启动直接回到同一房间最底部
+  useEffect(() => {
+    if (!bootstrapped) return;
+    try {
+      if (activeRoomId) {
+        window.localStorage.setItem('am.activeRoomId', activeRoomId);
+      } else {
+        window.localStorage.removeItem('am.activeRoomId');
+      }
+    } catch {
+      // ignore
+    }
+  }, [activeRoomId, bootstrapped]);
+
   useEffect(() => {
     if (activeRoomId) {
       isNearBottomRef.current = true;
@@ -305,9 +385,22 @@ export function App() {
       setSelectedArtifact(null);
       setSelectedCheckpointDiff(null);
       setGitNotice(null);
-      void loadRoomDetail(activeRoomId);
-      void refreshGit(activeRoomId);
+      if (hydratedRoomDetailRef.current === activeRoomId) {
+        // 首屏已在 loadBootstrap 中合并拉齐，免重复请求，仅异步拉取 Git 摘要
+        hydratedRoomDetailRef.current = null;
+        void refreshGit(activeRoomId);
+      } else {
+        pendingInstantBottomRoomRef.current = activeRoomId;
+        setMessages([]);
+        setArtifacts([]);
+        setCheckpoints([]);
+        setRoomActivities([]);
+        setRoomUsage(EMPTY_USAGE);
+        void loadRoomDetail(activeRoomId, true);
+        void refreshGit(activeRoomId);
+      }
     } else {
+      pendingInstantBottomRoomRef.current = null;
       setMessages([]);
       setArtifacts([]);
       setCheckpoints([]);
@@ -455,16 +548,77 @@ export function App() {
     });
   }, [refreshGit, loadBootstrap, loadRoomDetail]);
 
-  useEffect(() => {
-    if (isNearBottomRef.current) {
-      chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [messages.length, messages[messages.length - 1]?.content]);
-
   const activeRoom = useMemo(
     () => rooms.find((r) => r.id === activeRoomId) ?? null,
     [rooms, activeRoomId],
   );
+
+  // 关键体验优化：useLayoutEffect 在浏览器绘制像素前同步将 scrollTop 锚定到底部，彻底消除“先闪现顶部再往下瀑布滚动”
+  useLayoutEffect(() => {
+    const el = chatScrollRef.current;
+    if (!el || !activeRoom?.id) return;
+
+    if (pendingInstantBottomRoomRef.current === activeRoom.id) {
+      if (messages.length > 0) {
+        snapChatToBottomInstant();
+        pendingInstantBottomRoomRef.current = null;
+        const raf = window.requestAnimationFrame(() => {
+          if (isNearBottomRef.current) {
+            snapChatToBottomInstant();
+          }
+        });
+        return () => window.cancelAnimationFrame(raf);
+      }
+      return;
+    }
+
+    if (isNearBottomRef.current) {
+      snapChatToBottomInstant();
+    }
+  }, [
+    activeRoom?.id,
+    showCenterPane,
+    messages.length,
+    messages[messages.length - 1]?.content,
+    snapChatToBottomInstant,
+  ]);
+
+  // 监听对话内容高度异步撑开（如截图解码完成、卡片撑高）与桌面窗口从隐藏态唤醒，保持在底部时稳稳贴底
+  useEffect(() => {
+    const contentEl = chatContentRef.current;
+    let ro: ResizeObserver | null = null;
+    if (contentEl && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        if (isNearBottomRef.current) {
+          snapChatToBottomInstant();
+        }
+      });
+      ro.observe(contentEl);
+    }
+
+    const syncOnVisible = () => {
+      if (document.visibilityState === 'visible' && isNearBottomRef.current) {
+        snapChatToBottomInstant();
+      }
+    };
+    const offDesktopShow = window.amDesktop?.onWindowShown?.(() => {
+      if (isNearBottomRef.current) {
+        snapChatToBottomInstant();
+        window.requestAnimationFrame(() => {
+          if (isNearBottomRef.current) snapChatToBottomInstant();
+        });
+      }
+    });
+
+    document.addEventListener('visibilitychange', syncOnVisible);
+    window.addEventListener('focus', syncOnVisible);
+    return () => {
+      ro?.disconnect();
+      offDesktopShow?.();
+      document.removeEventListener('visibilitychange', syncOnVisible);
+      window.removeEventListener('focus', syncOnVisible);
+    };
+  }, [activeRoom?.id, showCenterPane, snapChatToBottomInstant]);
 
   // 持久化三栏显隐与自由宽度设置
   useEffect(() => {
@@ -772,6 +926,7 @@ export function App() {
     const oneShotModel = singleMentionedMember ? tempMessageModel : undefined;
     setSending(true);
     setAttachError(null);
+    isNearBottomRef.current = true;
     try {
       await api.sendMessage(activeRoom.id, text, renegotiate, toSend, {
         modelOverride: oneShotModel,
@@ -780,7 +935,7 @@ export function App() {
       setInputText('');
       setTempMessageModel(undefined);
       setPendingAttachments([]);
-      isNearBottomRef.current = true;
+      snapChatToBottomInstant();
     } catch (err) {
       setAttachError(`发送失败（草稿已保留）：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -1324,6 +1479,9 @@ export function App() {
               <div className="text-xs font-medium text-[#8C7767]">Agent Manager 工作台</div>
               {renderPaneToggles()}
             </header>
+            {!bootstrapped ? (
+              <div className="flex-1 bg-[#FCF9F4]" />
+            ) : (
             <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6 text-center">
               <img
                 src="/am-logo.png"
@@ -1460,6 +1618,7 @@ export function App() {
                 </button>
               </div>
             </div>
+            )}
           </>
         ) : (
           <>
@@ -1568,7 +1727,7 @@ export function App() {
                 }}
                 className="flex-1 overflow-y-auto px-5 py-4"
               >
-                <div className="mx-auto max-w-4xl space-y-4">
+                <div ref={chatContentRef} className="mx-auto max-w-4xl space-y-4">
                   {messages.map((msg) => {
                     const msgActivity = roomActivities.find((a) => a.messageId === msg.id);
                     const isStreaming =

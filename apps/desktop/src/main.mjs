@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from 'electron';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEV_URL = process.env.AM_DESKTOP_URL;
@@ -16,6 +16,48 @@ const AUTH_TOKEN = DEV_URL ? '' : crypto.randomBytes(24).toString('hex');
 let serverProc = null;
 let serverExited = false;
 let mainWindow = null;
+let isQuitting = false;
+
+/** 读取上次持久化的窗口尺寸与坐标（自动校验屏幕可见区域，防止外接显示器拔出后窗口跑出屏幕外） */
+function loadWindowBounds() {
+  const defaults = { width: 1440, height: 920 };
+  try {
+    const stateFile = path.join(app.getPath('userData'), 'window-state.json');
+    if (!fs.existsSync(stateFile)) return defaults;
+    const raw = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const width = Number.isFinite(raw.width) && raw.width >= 1024 ? Math.round(raw.width) : defaults.width;
+    const height = Number.isFinite(raw.height) && raw.height >= 680 ? Math.round(raw.height) : defaults.height;
+    if (Number.isFinite(raw.x) && Number.isFinite(raw.y)) {
+      const candidate = { x: Math.round(raw.x), y: Math.round(raw.y), width, height };
+      const display = screen.getDisplayMatching(candidate);
+      const wa = display?.workArea;
+      if (
+        wa &&
+        candidate.x + candidate.width > wa.x + 80 &&
+        candidate.x < wa.x + wa.width - 80 &&
+        candidate.y + candidate.height > wa.y + 80 &&
+        candidate.y < wa.y + wa.height - 80
+      ) {
+        return candidate;
+      }
+    }
+    return { width, height };
+  } catch {
+    return defaults;
+  }
+}
+
+/** 保存当前窗口尺寸与位置，冷启动重开也能保持原位 */
+function saveWindowBounds(win) {
+  if (!win || win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
+  try {
+    const bounds = win.getBounds();
+    const stateFile = path.join(app.getPath('userData'), 'window-state.json');
+    fs.writeFileSync(stateFile, JSON.stringify(bounds), 'utf8');
+  } catch {
+    // ignore
+  }
+}
 
 /** 补全 macOS GUI 启动时默认缺失的常用 CLI PATH 目录 */
 function buildDesktopEnv(extra = {}) {
@@ -201,9 +243,10 @@ function setupNativeMenu() {
     {
       label: '窗口',
       submenu: [
+        { role: 'close', label: '关闭窗口' },
         { role: 'minimize', label: '最小化' },
         { role: 'zoom', label: '缩放' },
-        ...(isMac ? [{ type: 'separator' }, { role: 'front', label: '前置全部窗口' }] : [{ role: 'close' }]),
+        ...(isMac ? [{ type: 'separator' }, { role: 'front', label: '前置全部窗口' }] : []),
       ],
     },
   ];
@@ -211,11 +254,12 @@ function setupNativeMenu() {
 }
 
 function createWindow(targetUrl) {
+  const savedBounds = loadWindowBounds();
   mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 920,
+    ...savedBounds,
     minWidth: 1024,
     minHeight: 680,
+    show: false,
     backgroundColor: '#FAF6F0',
     icon: ICON_PATH,
     title: 'Agent Manager (AM)',
@@ -228,9 +272,52 @@ function createWindow(targetUrl) {
     },
   });
 
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
     return { action: 'deny' };
+  });
+
+  let boundsSaveTimer = null;
+  const scheduleBoundsSave = () => {
+    if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
+    boundsSaveTimer = setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) saveWindowBounds(mainWindow);
+    }, 250);
+  };
+  mainWindow.on('resize', scheduleBoundsSave);
+  mainWindow.on('move', scheduleBoundsSave);
+
+  mainWindow.on('show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('am:window-shown');
+    }
+  });
+
+  // macOS 原生体验：点击红叉或 Cmd+W 仅隐藏窗口而不销毁页面，从 Dock 再次点开 0ms 秒回原位免刷新！
+  mainWindow.on('close', (event) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      saveWindowBounds(mainWindow);
+    }
+    if (process.platform === 'darwin' && !isQuitting && mainWindow && !mainWindow.isDestroyed()) {
+      event.preventDefault();
+      if (mainWindow.isFullScreen()) {
+        mainWindow.once('leave-full-screen', () => {
+          if (mainWindow && !mainWindow.isDestroyed() && !isQuitting) {
+            mainWindow.hide();
+          }
+        });
+        mainWindow.setFullScreen(false);
+      } else {
+        mainWindow.hide();
+      }
+    }
   });
 
   void mainWindow.loadURL(targetUrl);
@@ -268,13 +355,21 @@ app.whenReady().then(async () => {
   }
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0 && runningUrl) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (!mainWindow.isVisible()) {
+        mainWindow.show();
+      }
+      mainWindow.focus();
+      return;
+    }
+    if (runningUrl) {
       createWindow(runningUrl);
     }
   });
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
   if (serverProc && !serverExited) {
     const proc = serverProc;
     try {
