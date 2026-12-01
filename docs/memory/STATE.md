@@ -1,7 +1,7 @@
 ---
-last_updated_at: 2026-12-01T22:44:00+08:00
+last_updated_at: 2026-12-01T23:03:00+08:00
 last_updated_by: T3 Code (Antigravity)
-last_synced_commit: 5c50923
+last_synced_commit: 0f97629
 branch: main
 ---
 
@@ -11,7 +11,7 @@ branch: main
 打造 100% 纯本机 CLI / ACP 驱动（零 API 成本）、纯净日光白 + 跟随系统自适应深色的 **macOS 原生桌面应用**（`Agent Manager.app` + `.dmg`），用户自用打磨后开源发布到 GitHub（MIT）。
 
 ## 关键能力与架构现状
-- **项目目录**：`/Users/hankun/.gemini/antigravity/scratch/agent-manager`
+- **项目目录**：当前 Git 仓库根目录（`agent-manager`）
 - **macOS 桌面端打包与原生窗口常驻链路**：
   - `apps/desktop/scripts/stage-bundle.mjs` & `package-mac.mjs`：`esbuild` 单文件 `bundle/server.cjs` + Apple HIG `.icns` + `codesign` 签名 + `hdiutil` `.dmg`，直装 `/Applications/Agent Manager.app`。
   - `apps/desktop/src/main.mjs` & `preload.cjs`：中文化原生菜单、`trafficLightPosition: { x: 15, y: 20 }` 对齐三栏统一 `56px`（`h-14`）顶栏、`nativeTheme` 深浅色窗口底色联动、启动随机 `AM_AUTH_TOKEN`、**点击红叉/`⌘W` 原生常驻隐藏免销毁**（Dock 秒开 0ms 免刷新）及 `window-state.json` 坐标尺寸记忆。
