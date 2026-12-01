@@ -23,6 +23,7 @@ import {
   type CreateRoomInput,
   type CreateSkillInput,
   type MemoryEntry,
+  type NegotiationMode,
   type ReasoningEffort,
   type Room,
   type RoomMemberModelChoice,
@@ -176,6 +177,18 @@ export async function createServer(options?: {
       ? Array.from(new Set(body.skillIds.map((s) => normalizeSkillSlug(String(s))).filter(Boolean)))
       : undefined;
 
+    // 未显式指定方案主控时，默认优先挑选本群中的 Antigravity，其次回退首位成员
+    const defaultFacilitatorId = (() => {
+      if (body.facilitatorId && body.memberIds.includes(body.facilitatorId)) {
+        return body.facilitatorId;
+      }
+      const agyId = body.memberIds.find((id) => {
+        const a = db.getAgent(id);
+        return a && (a.slug.toLowerCase() === 'antigravity' || a.name.toLowerCase().includes('antigravity'));
+      });
+      return agyId ?? body.memberIds[0];
+    })();
+
     const room = db.saveRoom({
       id: roomId,
       title: body.title.trim(),
@@ -189,10 +202,11 @@ export async function createServer(options?: {
       memberModelChoices: body.memberModelChoices,
       skillIds: cleanSkillIds && cleanSkillIds.length > 0 ? cleanSkillIds : undefined,
       syncMemory: body.syncMemory !== false,
+      negotiationMode: body.negotiationMode === 'fast' ? 'fast' : 'roundtable',
       routineId: body.routineId,
       status: 'briefing',
       memberIds: body.memberIds,
-      facilitatorId: body.facilitatorId ?? body.memberIds[0],
+      facilitatorId: defaultFacilitatorId,
       currentStepIndex: 0,
       createdAt: now,
       updatedAt: now,
@@ -649,6 +663,7 @@ export async function createServer(options?: {
         memberModelChoices: body.memberModelChoices,
         skillIds: body.skillIds,
         syncMemory: body.syncMemory !== false,
+        negotiationMode: body.negotiationMode === 'fast' ? 'fast' : 'roundtable',
         memberIds: body.memberIds,
         facilitatorId: body.facilitatorId,
         autoStartNegotiation: body.autoStartNegotiation,
@@ -847,17 +862,36 @@ export async function createServer(options?: {
     return { ok: true, room: updated };
   });
 
-  app.post<{ Params: { id: string }; Body: { feedback?: string } }>(
-    '/api/rooms/:id/negotiate',
-    async (req, reply) => {
-      try {
-        orchestrator.startNegotiation(req.params.id, req.body?.feedback);
-        return { ok: true, room: db.getRoom(req.params.id) };
-      } catch (err) {
-        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+  app.post<{
+    Params: { id: string };
+    Body: { feedback?: string; negotiationMode?: NegotiationMode; facilitatorId?: string };
+  }>('/api/rooms/:id/negotiate', async (req, reply) => {
+    try {
+      const existing = db.getRoom(req.params.id);
+      if (!existing) return reply.code(404).send({ error: '任务群不存在' });
+      const patchMode =
+        req.body?.negotiationMode === 'fast' || req.body?.negotiationMode === 'roundtable'
+          ? req.body.negotiationMode
+          : undefined;
+      const patchFac =
+        typeof req.body?.facilitatorId === 'string' && existing.memberIds.includes(req.body.facilitatorId)
+          ? req.body.facilitatorId
+          : undefined;
+      if (patchMode || patchFac) {
+        const updated = db.updateRoomIfExists({
+          ...existing,
+          negotiationMode: patchMode ?? existing.negotiationMode,
+          facilitatorId: patchFac ?? existing.facilitatorId,
+          updatedAt: new Date().toISOString(),
+        });
+        if (updated) hub.broadcast({ type: 'room:updated', room: updated });
       }
-    },
-  );
+      orchestrator.startNegotiation(req.params.id, req.body?.feedback);
+      return { ok: true, room: db.getRoom(req.params.id) };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
 
   app.patch<{ Params: { id: string }; Body: { memberIds: string[]; renegotiate?: boolean } }>(
     '/api/rooms/:id/members',

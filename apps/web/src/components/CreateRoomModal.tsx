@@ -18,6 +18,7 @@ import {
   Users,
   Wand2,
   X,
+  Zap,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
@@ -38,6 +39,14 @@ interface Props {
   onCreate: (input: CreateRoomInput) => Promise<void>;
 }
 
+/** 默认优先挑选 Antigravity 作为出方案主控，其次回退首位成员 */
+function pickDefaultPlannerId(pool: AgentConfig[]): string {
+  const agy = pool.find(
+    (a) => a.slug.toLowerCase() === 'antigravity' || a.name.toLowerCase().includes('antigravity'),
+  );
+  return agy?.id ?? pool[0]?.id ?? '';
+}
+
 export function CreateRoomModal({
   agents,
   skills = [],
@@ -53,6 +62,13 @@ export function CreateRoomModal({
   const [workspaceDir, setWorkspaceDir] = useState(defaultWorkspaceDir === '/' ? '' : defaultWorkspaceDir);
   const [useWorktree, setUseWorktree] = useState(false);
   const [syncMemory, setSyncMemory] = useState(true);
+  const [fastNegotiation, setFastNegotiation] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('am.create.negotiationMode') === 'fast';
+    } catch {
+      return false;
+    }
+  });
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [executionEffort, setExecutionEffort] = useState<ReasoningEffort>('auto');
   const [memberModels, setMemberModels] = useState<Record<string, RoomMemberModelChoice>>({});
@@ -68,8 +84,10 @@ export function CreateRoomModal({
   });
   const [facilitatorId, setFacilitatorId] = useState<string>(() => {
     const healthy = visibleAgents.filter((a) => a.healthStatus !== 'error');
-    return healthy[0]?.id ?? visibleAgents[0]?.id ?? '';
+    const pool = (healthy.length > 0 ? healthy : visibleAgents).slice(0, 3);
+    return pickDefaultPlannerId(pool);
   });
+  const plannerManualRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -147,11 +165,21 @@ export function CreateRoomModal({
   const toggleMember = (id: string) => {
     setSelectedIds((prev) => {
       const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
-      if (!next.includes(facilitatorId)) {
-        setFacilitatorId(next[0] ?? '');
+      const nextAgents = visibleAgents.filter((a) => next.includes(a.id));
+      if (!next.includes(facilitatorId) || !plannerManualRef.current) {
+        setFacilitatorId(pickDefaultPlannerId(nextAgents));
       }
       return next;
     });
+  };
+
+  const toggleFastNegotiation = (checked: boolean) => {
+    setFastNegotiation(checked);
+    try {
+      window.localStorage.setItem('am.create.negotiationMode', checked ? 'fast' : 'roundtable');
+    } catch {
+      // ignore
+    }
   };
 
   const handleSubmit = async () => {
@@ -179,6 +207,7 @@ export function CreateRoomModal({
         workspaceDir: workspaceDir.trim(),
         useWorktree: useWorktree && Boolean(workspaceDir.trim()),
         syncMemory,
+        negotiationMode: fastNegotiation ? 'fast' : 'roundtable',
         skillIds: selectedSkillIds.length > 0 ? selectedSkillIds : undefined,
         executionEffort: executionEffort === 'auto' ? undefined : executionEffort,
         memberModelChoices:
@@ -485,6 +514,65 @@ export function CreateRoomModal({
               </div>
             </div>
 
+            <div className="space-y-2 rounded-2xl border border-am-border bg-am-subtle/70 px-3 py-2.5 text-[11px] text-am-soft">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={fastNegotiation}
+                    onChange={(e) => toggleFastNegotiation(e.target.checked)}
+                  />
+                  <Zap
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      fastNegotiation ? 'text-am-accent' : 'text-am-muted'
+                    }`}
+                  />
+                  <span>
+                    <strong>跳过开场互评（极速出方案）</strong>
+                    <span className="ml-1 text-am-muted">
+                      由指定主控一步出 2~3 步精简草案，省约 70% 协商 Token
+                    </span>
+                  </span>
+                </label>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    fastNegotiation
+                      ? 'bg-am-accent-soft text-am-accent'
+                      : 'bg-am-surface text-am-muted'
+                  }`}
+                >
+                  {fastNegotiation ? '⚡ 极速一步' : '圆桌互评'}
+                </span>
+              </div>
+
+              {selectedIds.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-am-border/70 pt-2">
+                  <span className="text-am-muted">
+                    {fastNegotiation
+                      ? '由谁直接出方案（默认优先 Antigravity，可自由指定）：'
+                      : '圆桌议程整理员（默认优先 Antigravity，可自由指定）：'}
+                  </span>
+                  <select
+                    value={facilitatorId}
+                    onChange={(e) => {
+                      plannerManualRef.current = true;
+                      setFacilitatorId(e.target.value);
+                    }}
+                    className="rounded-xl border border-am-border-strong bg-am-surface px-2.5 py-1 text-xs font-medium text-am-ink"
+                  >
+                    {visibleAgents
+                      .filter((a) => selectedIds.includes(a.id))
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                          {a.slug.toLowerCase() === 'antigravity' ? '（推荐默认）' : ''}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-am-border bg-am-subtle/70 px-3 py-2 text-[11px] text-am-soft">
               <span>
                 <strong>执行与审查推理深度</strong>（协商阶段自动轻量提速，拍板开工后按此档位调度）
@@ -506,24 +594,6 @@ export function CreateRoomModal({
               <span className="font-semibold text-am-soft">
                 邀请进群的小伙伴（已选 {selectedIds.length} 位）
               </span>
-              {selectedIds.length > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-am-muted">方案整理员：</span>
-                  <select
-                    value={facilitatorId}
-                    onChange={(e) => setFacilitatorId(e.target.value)}
-                    className="rounded-xl border border-am-border-strong bg-am-surface px-2.5 py-1 text-xs text-am-ink"
-                  >
-                    {visibleAgents
-                      .filter((a) => selectedIds.includes(a.id))
-                      .map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              )}
             </div>
 
             {visibleAgents.length === 0 ? (
@@ -614,8 +684,12 @@ export function CreateRoomModal({
             disabled={submitting || visibleAgents.length === 0}
             className="am-btn-primary flex items-center gap-1.5 rounded-2xl px-5 py-2 text-xs font-semibold disabled:opacity-50"
           >
-            <Rocket className="h-3.5 w-3.5" />
-            {submitting ? '正在拉群…' : '建群并召集大家商量分工'}
+            {fastNegotiation ? <Zap className="h-3.5 w-3.5" /> : <Rocket className="h-3.5 w-3.5" />}
+            {submitting
+              ? '正在拉群…'
+              : fastNegotiation
+                ? '建群并极速出方案'
+                : '建群并召集大家商量分工'}
           </button>
         </div>
       </div>

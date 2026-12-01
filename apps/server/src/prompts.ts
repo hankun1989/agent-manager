@@ -189,6 +189,10 @@ export function buildNegotiationPlanPrompt(params: {
   previousPlan?: CollaborationPlan;
   workspaceSnapshot?: string;
   skillsBlock?: string;
+  fastMode?: boolean;
+  memories?: MemoryEntry[];
+  sharedStateMd?: string;
+  attachments?: AttachmentItem[];
 }): string {
   const {
     room,
@@ -200,11 +204,18 @@ export function buildNegotiationPlanPrompt(params: {
     previousPlan,
     workspaceSnapshot,
     skillsBlock = '',
+    fastMode = false,
+    memories = [],
+    sharedStateMd,
+    attachments = [],
   } = params;
 
-  const proposalsText = proposals
-    .map((p) => `### ${p.senderName} 的自荐发言\n${p.content}`)
-    .join('\n\n');
+  const proposalsText =
+    proposals.length > 0
+      ? `\n【本轮群内讨论记录】\n${proposals
+          .map((p) => `### ${p.senderName} 的自荐发言\n${p.content}`)
+          .join('\n\n')}\n`
+      : '';
 
   const critiqueSection = critiqueNote
     ? `\n【交叉互评与分歧校准（${critiqueNote.senderName}）】\n${critiqueNote.content}\n`
@@ -214,6 +225,11 @@ export function buildNegotiationPlanPrompt(params: {
     ? `\n【工作区顶层结构速览】\n${workspaceSnapshot}\n`
     : '';
 
+  const memorySection = fastMode
+    ? formatRoomMemoryPolicyBlock(room, memories, sharedStateMd)
+    : '';
+  const attachmentSection = fastMode ? formatAttachmentsBlock(attachments) : '';
+
   const prevPlanText = previousPlan
     ? `\n【上一版分工草案（供参考修订）】\n${JSON.stringify(previousPlan, null, 2)}\n`
     : '';
@@ -222,19 +238,25 @@ export function buildNegotiationPlanPrompt(params: {
     ? `\n【用户最新修改意见（必须严格采纳）】\n${userFeedback}\n`
     : '';
 
-  return `你是本工作群的议程整理员 **${facilitator.name}**。当前仍处于**只读协商阶段**，严禁改动本地文件。
-请综合以下任务需求、工作区结构、全员能力画像、首轮自荐与交叉互评，输出一份最终的《角色分工与执行流程草案》，提交给用户拍板。
+  const modeIntro = fastMode
+    ? `你是本工作群指定的**极速方案主控 ${facilitator.name}**。用户开启了「极速分工模式（跳过开场自荐与互评）」，当前为**只读规划阶段**，严禁改动本地文件。
+请直接结合以下任务需求、工作区结构与全体成员能力画像，一步输出精炼、高效的《角色分工与执行流程草案》，提交给用户拍板。`
+    : `你是本工作群的议程整理员 **${facilitator.name}**。当前仍处于**只读协商阶段**，严禁改动本地文件。
+请综合以下任务需求、工作区结构、全员能力画像、首轮自荐与交叉互评，输出一份最终的《角色分工与执行流程草案》，提交给用户拍板。`;
+
+  const stepRule = fastMode
+    ? '2. 【极速精简原则】steps 尽量精炼控制在 2~3 个核心环节，避免冗余拆分；仅对真正改动核心代码/落盘的关键环节配置 reviewerAgentId 做交叉审查，其余轻量环节无需挂审查员以节省 Token 与时间。'
+    : '2. steps 保持精炼高效，控制在 2~5 个核心环节之间；若前两个环节均为独立只读调研/方案设计，可将它们的 dependsOnOrders 置为 [] 以便系统并行加速执行；后续依赖前序产出的步骤填入前置步骤序号（如 [1, 2]）。';
+
+  return `${modeIntro}
 
 【任务标题】${room.title}
 【任务需求】${room.objective}
 【工作目录】${room.workspaceDir || '（尚未绑定本地代码目录：在用户绑定目录前，所有步骤都将以只读安全模式运行；若本任务需要真实修改本地项目文件，请在 consensusNotes 中提醒用户拍板前点击「绑定工作目录」）'}
-${snapshotSection}${skillsBlock}
+${snapshotSection}${attachmentSection}${skillsBlock}${memorySection}
 【本群成员清单（请严格使用下方精确的 agentId）】
 ${formatMemberDirectory(members)}
-
-【本轮群内讨论记录】
-${proposalsText}
-${critiqueSection}${prevPlanText}${feedbackText}
+${proposalsText}${critiqueSection}${prevPlanText}${feedbackText}
 请**只输出一个合法的 JSON 对象**（可用 \`\`\`json 代码块包裹），不要附加其他解释文字，字段必须严格符合如下结构：
 \`\`\`json
 {
@@ -265,7 +287,7 @@ ${critiqueSection}${prevPlanText}${feedbackText}
 
 规则约束：
 1. roles 必须覆盖全部 ${members.length} 位进群成员，每人一个最契合本次任务的动态角色。
-2. steps 保持精炼高效，控制在 2~5 个核心环节之间；若前两个环节均为独立只读调研/方案设计，可将它们的 dependsOnOrders 置为 [] 以便系统并行加速执行；后续依赖前序产出的步骤填入前置步骤序号（如 [1, 2]）。
+${stepRule}
 3. 只有真正需要写代码/落盘且成员具备 canEditFiles 能力的角色才给 workspace_write，其余规划/调研/审查角色保持 read_only。`;
 }
 

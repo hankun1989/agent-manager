@@ -1288,3 +1288,135 @@ setTimeout(() => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('极速分工模式（fast）跳过开场自荐互评：默认由 Antigravity 一步出方案，并支持自定义指定主控', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'am-fast-negotiate-'));
+  const callLogPath = path.join(tmpDir, 'calls.jsonl');
+  const mockBin = path.join(tmpDir, 'mock-fast.mjs');
+
+  await fs.writeFile(
+    mockBin,
+    `#!/usr/bin/env node
+import fs from 'node:fs';
+const who = process.env.MOCK_WHO || 'unknown';
+const prompt = process.argv[process.argv.length - 1] ?? '';
+fs.appendFileSync(process.env.MOCK_LOG, JSON.stringify({ who, fast: prompt.includes('极速分工模式') }) + '\\n', 'utf8');
+console.log(JSON.stringify({
+  summary: who + ' 极速出方案',
+  rationale: '一步精简分工，省去开场互评',
+  consensusNotes: '仅核心编码步配置审查',
+  roles: [
+    { agentId: 'fast-codex', agentName: 'Codex Fast', roleTitle: '核心实现', responsibilities: '写代码', writeAccess: 'workspace_write' },
+    { agentId: 'fast-antigravity', agentName: 'Antigravity Fast', roleTitle: '方案与审查', responsibilities: '规划与把关', writeAccess: 'read_only' }
+  ],
+  steps: [
+    { title: '核心实现', description: '完成功能改动', assigneeAgentId: 'fast-codex', reviewerAgentId: 'fast-antigravity', expectedDeliverable: '改动代码与自测' }
+  ]
+}));
+`,
+    { mode: 0o755 },
+  );
+
+  const srv = await createServer({ dataDir: tmpDir, enableScheduler: false });
+  try {
+    const codexRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/agents',
+      payload: {
+        name: 'Codex Fast',
+        slug: 'fast-codex',
+        protocol: 'cli',
+        command: process.execPath,
+        args: [mockBin, '{{prompt}}'],
+        promptMode: 'arg',
+        outputParser: 'plain_text',
+        env: { MOCK_WHO: 'codex', MOCK_LOG: callLogPath },
+        capabilities: {
+          summary: '编码实现',
+          strengths: ['实现'],
+          canEditFiles: true,
+          canRunCommands: true,
+          speedTier: 'balanced',
+        },
+      },
+    });
+    assert.equal(codexRes.statusCode, 201);
+    const agyRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/agents',
+      payload: {
+        name: 'Antigravity Fast',
+        slug: 'fast-antigravity',
+        protocol: 'cli',
+        command: process.execPath,
+        args: [mockBin, '{{prompt}}'],
+        promptMode: 'arg',
+        outputParser: 'plain_text',
+        env: { MOCK_WHO: 'antigravity', MOCK_LOG: callLogPath },
+        capabilities: {
+          summary: '规划与审查',
+          strengths: ['规划', '审查'],
+          canEditFiles: true,
+          canRunCommands: true,
+          speedTier: 'fast',
+        },
+      },
+    });
+    const codexId = codexRes.json().agent.id as string;
+    const agyId = agyRes.json().agent.id as string;
+
+    // 1. 不传 facilitatorId 时，即使 codex 排在 memberIds 第 1 位，也应默认选 Antigravity 一步出方案
+    const r1 = await srv.app.inject({
+      method: 'POST',
+      url: '/api/rooms',
+      payload: {
+        title: '极速模式默认主控测试',
+        objective: '验证跳过自荐互评并默认由 Antigravity 一步出方案',
+        workspaceDir: tmpDir,
+        negotiationMode: 'fast',
+        memberIds: [codexId, agyId],
+        autoStartNegotiation: true,
+      },
+    });
+    assert.equal(r1.statusCode, 201);
+    const room1Id = r1.json().room.id as string;
+    assert.equal(r1.json().room.negotiationMode, 'fast');
+    assert.equal(r1.json().room.facilitatorId, agyId);
+
+    await waitForRoomStatus(async () => srv.db.getRoom(room1Id)!.status, 'pending_approval');
+
+    const logs1 = (await fs.readFile(callLogPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { who: string; fast: boolean });
+    assert.equal(logs1.length, 1, '极速模式开场协商应仅产生 1 次调用，彻底跳过全员自荐与互评');
+    assert.equal(logs1[0].who, 'antigravity');
+    assert.equal(logs1[0].fast, true);
+    assert.equal(srv.db.getRoom(room1Id)!.plan?.summary, 'antigravity 极速出方案');
+
+    // 2. 支持用户自定义指定 Codex 出方案（通过重议接口切换 facilitatorId）
+    const reNeg = await srv.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${room1Id}/negotiate`,
+      payload: {
+        feedback: '这次换 Codex 来出方案',
+        negotiationMode: 'fast',
+        facilitatorId: codexId,
+      },
+    });
+    assert.equal(reNeg.statusCode, 200);
+    await waitForRoomStatus(async () => srv.db.getRoom(room1Id)!.status, 'pending_approval');
+
+    const logs2 = (await fs.readFile(callLogPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { who: string; fast: boolean });
+    assert.equal(logs2.length, 2, '切换主控后重议也仅多 1 次调用');
+    assert.equal(logs2[1].who, 'codex');
+    assert.equal(srv.db.getRoom(room1Id)!.plan?.summary, 'codex 极速出方案');
+  } finally {
+    await srv.app.close();
+    srv.db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

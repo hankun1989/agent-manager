@@ -214,6 +214,7 @@ export class AmDatabase {
     this.ensureColumn('rooms', 'member_models_json', 'TEXT');
     this.ensureColumn('rooms', 'skill_ids_json', 'TEXT');
     this.ensureColumn('rooms', 'sync_memory', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureColumn('rooms', 'negotiation_mode', "TEXT DEFAULT 'roundtable'");
     this.ensureColumn('rooms', 'routine_id', 'TEXT');
     this.ensureColumn('routines', 'sync_memory', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('routines', 'skill_ids_json', 'TEXT');
@@ -374,6 +375,7 @@ export class AmDatabase {
         ? (JSON.parse(String(row.skill_ids_json)) as string[])
         : undefined,
       syncMemory: row.sync_memory === undefined || row.sync_memory === null ? true : Boolean(row.sync_memory),
+      negotiationMode: row.negotiation_mode === 'fast' ? 'fast' : 'roundtable',
       routineId: row.routine_id ? String(row.routine_id) : undefined,
       status: row.status as RoomStatus,
       memberIds: JSON.parse(String(row.member_ids_json)) as string[],
@@ -404,9 +406,9 @@ export class AmDatabase {
       .prepare(
         `INSERT INTO rooms (
           id, title, objective, workspace_dir, use_worktree, worktree_path, worktree_branch,
-          base_branch, execution_effort, member_models_json, skill_ids_json, sync_memory, routine_id, status, member_ids_json,
+          base_branch, execution_effort, member_models_json, skill_ids_json, sync_memory, negotiation_mode, routine_id, status, member_ids_json,
           facilitator_id, current_step_index, plan_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title=excluded.title,
           objective=excluded.objective,
@@ -419,6 +421,7 @@ export class AmDatabase {
           member_models_json=excluded.member_models_json,
           skill_ids_json=excluded.skill_ids_json,
           sync_memory=excluded.sync_memory,
+          negotiation_mode=excluded.negotiation_mode,
           routine_id=excluded.routine_id,
           status=excluded.status,
           member_ids_json=excluded.member_ids_json,
@@ -440,6 +443,7 @@ export class AmDatabase {
         room.memberModelChoices ? JSON.stringify(room.memberModelChoices) : null,
         room.skillIds && room.skillIds.length > 0 ? JSON.stringify(room.skillIds) : null,
         room.syncMemory === false ? 0 : 1,
+        room.negotiationMode === 'fast' ? 'fast' : 'roundtable',
         room.routineId ?? null,
         room.status,
         JSON.stringify(room.memberIds),
@@ -491,6 +495,7 @@ export class AmDatabase {
           member_models_json=?,
           skill_ids_json=?,
           sync_memory=?,
+          negotiation_mode=?,
           routine_id=?,
           status=?,
           member_ids_json=?,
@@ -512,6 +517,7 @@ export class AmDatabase {
         room.memberModelChoices ? JSON.stringify(room.memberModelChoices) : null,
         room.skillIds && room.skillIds.length > 0 ? JSON.stringify(room.skillIds) : null,
         room.syncMemory === false ? 0 : 1,
+        room.negotiationMode === 'fast' ? 'fast' : 'roundtable',
         room.routineId ?? null,
         room.status,
         JSON.stringify(room.memberIds),

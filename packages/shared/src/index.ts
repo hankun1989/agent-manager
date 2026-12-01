@@ -215,6 +215,9 @@ export interface CollaborationPlan {
   approvedAt?: string;
 }
 
+/** 开场分工协商模式：roundtable=全员自荐+交叉互评；fast=跳过开场互评，由指定方案主控一步出草案 */
+export type NegotiationMode = 'roundtable' | 'fast';
+
 /** 任务工作群实体（支持独立 Git Worktree 分支隔离） */
 export interface Room {
   id: string;
@@ -238,6 +241,8 @@ export interface Room {
   skillIds?: string[];
   /** 是否与 Codex / Antigravity / T3 Code 互通共享记忆（docs/memory/STATE.md 与长期记忆本，默认 true；设为 false 则无痕不同步） */
   syncMemory?: boolean;
+  /** 开场分工协商模式（默认 roundtable；设为 fast 时跳过开场自荐与互评，直接由 facilitatorId 一步出方案） */
+  negotiationMode?: NegotiationMode;
   /** 若由定时例行任务触发，记录来源 routineId */
   routineId?: string;
   status: RoomStatus;
@@ -284,6 +289,8 @@ export interface CreateRoomInput {
   skillIds?: string[];
   /** 是否同步共享记忆（默认 true；false 时本次任务不读取/写入跨会话记忆，也不改动 docs/memory/STATE.md） */
   syncMemory?: boolean;
+  /** 开场分工协商模式：roundtable（默认全员互评）或 fast（跳过开场自荐互评，由主控一步出方案） */
+  negotiationMode?: NegotiationMode;
   memberIds: string[];
   facilitatorId?: string;
   autoStartNegotiation?: boolean;

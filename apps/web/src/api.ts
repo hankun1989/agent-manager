@@ -10,6 +10,7 @@ import type {
   DiscoveredCliCandidate,
   GitChangedFile,
   MemoryEntry,
+  NegotiationMode,
   PendingPermissionRequest,
   ReasoningEffort,
   Room,
@@ -212,10 +213,18 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ skillIds }),
     }),
-  negotiateRoom: (id: string, feedback?: string) =>
+  negotiateRoom: (
+    id: string,
+    feedback?: string,
+    options?: { negotiationMode?: NegotiationMode; facilitatorId?: string },
+  ) =>
     request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/negotiate`, {
       method: 'POST',
-      body: JSON.stringify({ feedback }),
+      body: JSON.stringify({
+        feedback,
+        negotiationMode: options?.negotiationMode,
+        facilitatorId: options?.facilitatorId,
+      }),
     }),
   updateRoomMembers: (id: string, memberIds: string[], renegotiate = false) =>
     request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/members`, {

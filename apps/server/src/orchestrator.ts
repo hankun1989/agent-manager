@@ -720,140 +720,166 @@ export class RoomOrchestrator {
     });
     const negotiateSkillsBlock = formatActiveSkillsPromptBlock(activeSkills, 'negotiate');
 
-    try {
-      this.postSystemMessage(
-        room,
-        userFeedback
-          ? `收到你的调整意见，已召集 ${members.map((m) => m.name).join('、')} 按只读模式重新商量角色分工…`
-          : `任务已发布！正在召集 **${members.map((m) => m.name).join('、')}**（共 ${members.length} 位成员${
-              workspaceSnapshot ? '，已注入真实项目结构速览' : ''
-            }${
-              activeSkills.length > 0
-                ? `，已启用技能 ${activeSkills.map((s) => `\`$${s.id}\``).join('、')}`
-                : ''
-            }${
-              !syncEnabled
-                ? '，本次已设为不同步记忆'
-                : sharedState
-                  ? '，已互通共享记忆 STATE.md'
-                  : workspaceMemories.length > 0
-                    ? `，附 ${Math.min(8, workspaceMemories.length)} 条工作区长期记忆`
-                    : ''
-            }${roomAttachments.length > 0 ? `，附 ${roomAttachments.length} 个参考文件/路径` : ''}）自荐并互评收敛分工方案（只读安全模式）…`,
+    const isFastMode = room.negotiationMode === 'fast';
+    const pickDefaultFacilitator = (): AgentConfig => {
+      if (room!.facilitatorId) {
+        const matched = members.find((m) => m.id === room!.facilitatorId);
+        if (matched) return matched;
+      }
+      // 未显式指定时默认优先由 Antigravity 担任方案主控，其次回退首位成员
+      const agy = members.find(
+        (m) => m.slug.toLowerCase() === 'antigravity' || m.name.toLowerCase().includes('antigravity'),
       );
+      return agy ?? members[0];
+    };
 
-      // 第 1 轮：并行唤起全体成员结合项目目录与能力画像自荐分工
+    try {
       const proposals: Array<{ senderName: string; agentId: string; durationMs: number; content: string }> = [];
-      await Promise.all(
-        members.map(async (member) => {
-          if (signal.aborted) return;
-          const startedAt = Date.now();
+      let critiqueNote: { senderName: string; content: string } | undefined;
+      let facilitator = pickDefaultFacilitator();
+
+      const contextNotes = `${workspaceSnapshot ? '，已注入项目结构速览' : ''}${
+        activeSkills.length > 0
+          ? `，已启用技能 ${activeSkills.map((s) => `\`$${s.id}\``).join('、')}`
+          : ''
+      }${
+        !syncEnabled
+          ? '，本次已设为不同步记忆'
+          : sharedState
+            ? '，已互通共享记忆 STATE.md'
+            : workspaceMemories.length > 0
+              ? `，附 ${Math.min(8, workspaceMemories.length)} 条工作区长期记忆`
+              : ''
+      }${roomAttachments.length > 0 ? `，附 ${roomAttachments.length} 个参考文件/路径` : ''}`;
+
+      if (isFastMode) {
+        // 极速分工模式：跳过全员自荐与 1.5 轮交叉互评，直接由指定方案主控一步生成精简草案（大幅节省协商 Token 与等待时间）
+        this.postSystemMessage(
+          room,
+          userFeedback
+            ? `⚡ 极速分工模式：收到你的调整意见，直接由 **${facilitator.name}** 一步修订《角色与流程草案》…`
+            : `⚡ 已启用**极速分工模式**（跳过开场自荐与互评）：直接由 **${facilitator.name}** 为本群 ${members.length} 位成员（${members
+                .map((m) => m.name)
+                .join('、')}${contextNotes}）一步生成精简《角色与流程草案》待你拍板…`,
+        );
+      } else {
+        this.postSystemMessage(
+          room,
+          userFeedback
+            ? `收到你的调整意见，已召集 ${members.map((m) => m.name).join('、')} 按只读模式重新商量角色分工…`
+            : `任务已发布！正在召集 **${members.map((m) => m.name).join('、')}**（共 ${members.length} 位成员${contextNotes}）自荐并互评收敛分工方案（只读安全模式）…`,
+        );
+
+        // 第 1 轮：并行唤起全体成员结合项目目录与能力画像自荐分工
+        await Promise.all(
+          members.map(async (member) => {
+            if (signal.aborted) return;
+            const startedAt = Date.now();
+            try {
+              const prompt = buildNegotiationRound1Prompt({
+                room: room!,
+                self: member,
+                members,
+                priorProposals: [],
+                userFeedback,
+                memories: workspaceMemories,
+                sharedStateMd: sharedState?.content,
+                attachments: roomAttachments,
+                workspaceSnapshot,
+                skillsBlock: negotiateSkillsBlock,
+              });
+              const res = await this.invokeAgentToChat({
+                room: room!,
+                agent: member,
+                prompt,
+                accessMode: 'read_only',
+                phaseHint: 'negotiate',
+                kind: 'proposal',
+                roleBadge: '协商自荐中',
+                stageLabel: '围炉协商 · 分析需求与自荐分工',
+                signal,
+                timeoutMs: 90_000,
+                attachments: roomAttachments,
+              });
+              if (res.content.trim()) {
+                proposals.push({
+                  senderName: member.name,
+                  agentId: member.id,
+                  durationMs: Date.now() - startedAt,
+                  content: res.content,
+                });
+              }
+            } catch (err) {
+              if (signal.aborted) return;
+              const errText = err instanceof Error ? err.message : String(err);
+              this.postSystemMessage(room!, `${member.name} 在协商发言时遇到异常（已跳过继续）：${errText}`, 'error');
+            }
+          }),
+        );
+
+        if (signal.aborted) throw new Error('协商已暂停');
+        if (!this.db.getRoom(room.id)) return;
+
+        // 若全员都未返回任何有效自荐，显式阻塞，绝不编造兜底方案自动开工
+        if (proposals.length === 0) {
+          throw new Error('本轮协商中所有成员均未返回有效建议，请检查各 CLI 连通性后重试');
+        }
+
+        // 优先尊重用户指定的 facilitatorId（若其首轮响应正常），否则选最快响应的可用成员
+        const preferredFacilitator = room.facilitatorId
+          ? members.find((m) => m.id === room!.facilitatorId && proposals.some((p) => p.agentId === m.id))
+          : undefined;
+        const fastestSuccess = [...proposals].sort((a, b) => a.durationMs - b.durationMs)[0];
+        facilitator =
+          preferredFacilitator ??
+          (fastestSuccess && members.find((m) => m.id === fastestSuccess.agentId)) ??
+          pickDefaultFacilitator();
+
+        // 第 1.5 轮（真互评收敛）：当至少有 2 位成员给出提案时，请另一位核心成员对各方自荐做快速交叉校准
+        const criticCandidate =
+          proposals.length >= 2
+            ? members.find((m) => m.id !== facilitator.id && proposals.some((p) => p.agentId === m.id))
+            : undefined;
+
+        if (criticCandidate && !signal.aborted) {
           try {
-            const prompt = buildNegotiationRound1Prompt({
-              room: room!,
-              self: member,
+            const critiquePrompt = buildNegotiationCritiquePrompt({
+              room,
+              critic: criticCandidate,
+              facilitator,
               members,
-              priorProposals: [],
+              proposals,
               userFeedback,
-              memories: workspaceMemories,
-              sharedStateMd: sharedState?.content,
-              attachments: roomAttachments,
-              workspaceSnapshot,
-              skillsBlock: negotiateSkillsBlock,
             });
-            const res = await this.invokeAgentToChat({
-              room: room!,
-              agent: member,
-              prompt,
+            const critiqueRes = await this.invokeAgentToChat({
+              room,
+              agent: criticCandidate,
+              prompt: critiquePrompt,
               accessMode: 'read_only',
               phaseHint: 'negotiate',
               kind: 'proposal',
-              roleBadge: '协商自荐中',
-              stageLabel: '围炉协商 · 分析需求与自荐分工',
+              roleBadge: '交叉互评',
+              stageLabel: '围炉互评 · 校准职责重叠与协作顺序',
               signal,
-              timeoutMs: 90_000,
-              attachments: roomAttachments,
+              timeoutMs: 60_000,
             });
-            if (res.content.trim()) {
-              proposals.push({
-                senderName: member.name,
-                agentId: member.id,
-                durationMs: Date.now() - startedAt,
-                content: res.content,
-              });
+            if (critiqueRes.content.trim()) {
+              critiqueNote = {
+                senderName: criticCandidate.name,
+                content: critiqueRes.content.trim(),
+              };
             }
           } catch (err) {
-            if (signal.aborted) return;
-            const errText = err instanceof Error ? err.message : String(err);
-            this.postSystemMessage(room!, `${member.name} 在协商发言时遇到异常（已跳过继续）：${errText}`, 'error');
+            if (signal.aborted) throw err;
+            // 互评超时或失败时降级继续由整理员汇总，不阻塞主流程
           }
-        }),
-      );
-
-      if (signal.aborted) throw new Error('协商已暂停');
-      if (!this.db.getRoom(room.id)) return;
-
-      // 若全员都未返回任何有效自荐，显式阻塞，绝不编造兜底方案自动开工
-      if (proposals.length === 0) {
-        throw new Error('本轮协商中所有成员均未返回有效建议，请检查各 CLI 连通性后重试');
-      }
-
-      // 优先尊重用户指定的 facilitatorId（若其首轮响应正常），否则选最快响应的可用成员
-      const preferredFacilitator = room.facilitatorId
-        ? members.find((m) => m.id === room!.facilitatorId && proposals.some((p) => p.agentId === m.id))
-        : undefined;
-      const fastestSuccess = [...proposals].sort((a, b) => a.durationMs - b.durationMs)[0];
-      const facilitator =
-        preferredFacilitator ??
-        (fastestSuccess && members.find((m) => m.id === fastestSuccess.agentId)) ??
-        members.find((m) => m.id === room!.facilitatorId) ??
-        members[0];
-
-      // 第 1.5 轮（真互评收敛）：当至少有 2 位成员给出提案时，请另一位核心成员对各方自荐做快速交叉校准
-      let critiqueNote: { senderName: string; content: string } | undefined;
-      const criticCandidate =
-        proposals.length >= 2
-          ? members.find((m) => m.id !== facilitator.id && proposals.some((p) => p.agentId === m.id))
-          : undefined;
-
-      if (criticCandidate && !signal.aborted) {
-        try {
-          const critiquePrompt = buildNegotiationCritiquePrompt({
-            room,
-            critic: criticCandidate,
-            facilitator,
-            members,
-            proposals,
-            userFeedback,
-          });
-          const critiqueRes = await this.invokeAgentToChat({
-            room,
-            agent: criticCandidate,
-            prompt: critiquePrompt,
-            accessMode: 'read_only',
-            phaseHint: 'negotiate',
-            kind: 'proposal',
-            roleBadge: '交叉互评',
-            stageLabel: '围炉互评 · 校准职责重叠与协作顺序',
-            signal,
-            timeoutMs: 60_000,
-          });
-          if (critiqueRes.content.trim()) {
-            critiqueNote = {
-              senderName: criticCandidate.name,
-              content: critiqueRes.content.trim(),
-            };
-          }
-        } catch (err) {
-          if (signal.aborted) throw err;
-          // 互评超时或失败时降级继续由整理员汇总，不阻塞主流程
         }
-      }
 
-      this.postSystemMessage(
-        room,
-        `群内互评校准完成！正在由 **${facilitator.name}** 汇总生成结构化《角色与流程草案》待你拍板…`,
-      );
+        this.postSystemMessage(
+          room,
+          `群内互评校准完成！正在由 **${facilitator.name}** 汇总生成结构化《角色与流程草案》待你拍板…`,
+        );
+      }
 
       let rawPlanOutput = '';
       try {
@@ -867,6 +893,10 @@ export class RoomOrchestrator {
           previousPlan: room.plan,
           workspaceSnapshot,
           skillsBlock: negotiateSkillsBlock,
+          fastMode: isFastMode,
+          memories: workspaceMemories,
+          sharedStateMd: sharedState?.content,
+          attachments: roomAttachments,
         });
         const planRes = await this.invokeAgentToChat({
           room,
@@ -875,17 +905,24 @@ export class RoomOrchestrator {
           accessMode: 'read_only',
           phaseHint: 'negotiate',
           kind: 'text',
-          roleBadge: '议程整理',
-          stageLabel: '议程汇总 · 生成结构化《角色与流程草案》',
+          roleBadge: isFastMode ? '极速主控' : '议程整理',
+          stageLabel: isFastMode
+            ? `极速规划 · ${facilitator.name} 一步生成《角色与流程草案》`
+            : '议程汇总 · 生成结构化《角色与流程草案》',
           signal,
           silentDraft: true,
+          attachments: isFastMode ? roomAttachments : undefined,
         });
         rawPlanOutput = planRes.content;
       } catch (err) {
         if (signal.aborted) throw err;
-        // 整理员失败时走本地兜底方案生成，但自动执行的例行任务不允许在整理员失败时静默开工
-        if (autoApprove) {
-          throw new Error(`议程整理员 ${facilitator.name} 汇总方案失败，已中止自动执行：${err instanceof Error ? err.message : String(err)}`);
+        // 极速模式无前序自荐，或自动执行例行任务时，方案主控失败必须显式提示，绝不静默瞎编兜底方案
+        if (isFastMode || autoApprove) {
+          throw new Error(
+            `${isFastMode ? '极速方案主控' : '议程整理员'} ${facilitator.name} 生成方案失败：${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
         }
         rawPlanOutput = '';
       }
