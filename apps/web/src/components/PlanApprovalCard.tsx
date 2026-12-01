@@ -1,7 +1,9 @@
 import type { AgentConfig, CollaborationPlan, RoleAssignment, WorkflowStep } from '@am/shared';
 import {
+  AlertTriangle,
   CheckCircle2,
   Edit3,
+  FolderOpen,
   Plus,
   RefreshCw,
   Shield,
@@ -15,10 +17,12 @@ import { ModelPicker } from './ModelPicker';
 interface Props {
   plan: CollaborationPlan;
   members: AgentConfig[];
+  workspaceDir?: string;
   isLatestPending: boolean;
   busy: boolean;
   onApprove: (editedPlan: CollaborationPlan) => Promise<void>;
   onRenegotiate: (feedback: string) => Promise<void>;
+  onBindWorkspace?: () => void;
 }
 
 /**
@@ -27,10 +31,12 @@ interface Props {
 export function PlanApprovalCard({
   plan,
   members,
+  workspaceDir,
   isLatestPending,
   busy,
   onApprove,
   onRenegotiate,
+  onBindWorkspace,
 }: Props) {
   const [draft, setDraft] = useState<CollaborationPlan>(plan);
   const [editing, setEditing] = useState(false);
@@ -91,6 +97,11 @@ export function PlanApprovalCard({
 
   const findMember = (id?: string) => members.find((m) => m.id === id);
   const isActionable = isLatestPending && !draft.approved;
+  const hasBoundWorkspace = Boolean(workspaceDir && workspaceDir !== '/');
+  const planRequestsWrite =
+    draft.roles.some((r) => r.writeAccess === 'workspace_write') ||
+    draft.steps.some((s) => s.writeAccess === 'workspace_write');
+  const showMissingWorkspaceWarning = isActionable && planRequestsWrite && !hasBoundWorkspace;
 
   return (
     <section
@@ -413,6 +424,27 @@ export function PlanApprovalCard({
       {/* 拍板操作底栏 */}
       {isActionable && (
         <div className="border-t border-am-border bg-am-subtle/60 px-6 py-3.5">
+          {showMissingWorkspaceWarning && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-am-warn/35 bg-am-warn-soft px-3.5 py-2.5 text-xs">
+              <div className="flex min-w-0 flex-1 items-start gap-2 text-am-warn">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="leading-relaxed">
+                  <strong>尚未绑定本地工作目录</strong>：当前方案包含「可写工作区」角色，若直接开工将自动降级为只读模式（无法直接修改本地代码，容易触发审查阻塞）。
+                </span>
+              </div>
+              {onBindWorkspace && (
+                <button
+                  type="button"
+                  onClick={onBindWorkspace}
+                  className="am-pressable inline-flex shrink-0 items-center gap-1.5 rounded-[9px] border border-am-warn/40 bg-am-surface px-3 py-1.5 text-[11.5px] font-semibold text-am-warn hover:bg-am-warn/10"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  立即绑定工作目录
+                </button>
+              )}
+            </div>
+          )}
+
           {showFeedback && (
             <div className="mb-3 flex gap-2">
               <input

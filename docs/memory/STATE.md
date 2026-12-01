@@ -1,7 +1,7 @@
 ---
-last_updated_at: 2026-12-01T23:28:00+08:00
+last_updated_at: 2026-12-01T23:49:00+08:00
 last_updated_by: T3 Code (Antigravity)
-last_synced_commit: e6de06e
+last_synced_commit: c19f399
 branch: main
 ---
 
@@ -18,9 +18,10 @@ branch: main
 - **纯净白 + 跟随系统深色双态 UI 体系（`index.css` + `App.tsx`）**：
   - 预绘制防闪脚本（`am.theme` 默认 `system` 跟随 `prefers-color-scheme`，支持顶栏一键切换 `跟随系统 / 浅色 / 深色`）。
   - 浅色采用 `#FFFFFF` 纯白阅读画布 + `#F7F7F8` 浅瓷灰侧栏；深色采用 `#131417` 石墨画布 + `#0E0F12` 侧栏；去盒化对话流、文档契约级 `PlanApprovalCard`、右栏置顶串联步骤轴、原点锚定缩放浮层（`ModelPicker` / `SkillPickerPopover`）及零依赖 Sonner 风格堆叠轻提示与原生 Sheet 确认弹窗（`Toaster.tsx`）。
-- **核心工程底座（P0 + P1 + P2）**：
+- **核心工程底座（P0 + P1 + P2 + 阻塞自愈闭环）**：
   - **P0/P1**：独立进程组清理、不可变拍板合同、启动 `reconcileStaleRooms`、本机鉴权与路径防线、Git Worktree 隔离、第 1.5 轮交叉互评、无冲突只读步骤并行、真实 `git diff` 审查与自动返工闭环、`_seq` 游标回放。
   - **P2**：房间级 `AcpSessionPool` 与 Codex `exec resume` 续聊；高危操作交互式授权卡；零污染单步 Diff 与双向无损时光回滚。
+  - **工作区动态绑定与阻塞决策闭环**：支持对已有房间随时绑定/更换/解绑工作目录（`PATCH /api/rooms/:id/workspace`，自动保护未合并 Worktree 并重置旧 CLI 会话）；拍板卡片缺目录预警；审查 Prompt 注入真实 `executionAccessMode`；持久化 `blockedReason` / `reviewSummary` / `reviewMustFix` 实现带记忆重试，支持 `POST /api/rooms/:id/steps/:stepId/resolve`（`retry` / `approve_anyway` / `skip`）及前端内联阻塞决策条；对话运行中与完结收尾瞬间追问自动排队接力执行不丢消息。
 - **本机模型自动发现、三层模型选择与“一次分工、后续直接干活”**：
   - 自动发现 Codex / Antigravity ACP / Grok / Muse / Claude / Gemini 本地可用模型；支持花名册默认 → 房间成员覆盖 → 拍板单步覆盖 + `@成员` 单条切模；拍板后直接说话或 `@成员` 直接执行。
 - **跨 CLI 零拷贝共享技能库（`skills.ts` + `SkillsModal` + `$skill`）**：
@@ -30,8 +31,8 @@ branch: main
   - 默认与 T3 Code / Codex / Antigravity 互通唯一 `<gitRoot>/docs/memory/STATE.md`；关闭 `syncMemory: false` 时注入禁写指令并由 `withStateMdGuardWhenDisabled` 字节级无损保护 `STATE.md`。
 
 ## 最近变更摘要（滚动保留最新 5 条）
-- `bd637e8`：落地 Sonner 风格堆叠 `<Toaster>` 与原生 Sheet 确认框，修复技能浮层首帧跳闪并实现触发角锚点缩放、分层 `Esc` 关闭、居中路径缩略与无障碍减动效适配
 - `5c50923`：`buildAugmentedEnv` 合并 loopback 至 `NO_PROXY`/`no_proxy` 根治系统 SOCKS 代理下 ACP `Internal error`，透出 `error.data.details` 并修复握手失败子进程泄漏
 - `0f97629`：全三栏容器查询窄宽自适应、圆点胶囊 `0fr↔1fr` 连续折叠形变与 ACP 缓存读分桶归一化
 - `e6de06e`：补齐 Windows 10/11 全链路跨平台适配与 `package-win.mjs` 免安装绿色版打包链路，生成多分辨率 `icon.ico` 与双端文档
-- 本次提交（2026-12-01 · T3 Code Antigravity）：引入 `@container/composer` 重构输入舱为恒定单行底栏（发送按钮 `h-8` 永久锚定右下角不掉行、附件文字/状态前缀/遥测分档平滑收展、单条 `@成员` 切模移至输入框上方快捷行），同步重打并更新本地 `/Applications/Agent Manager.app` 与 GitHub Release `v0.2.0` 双端包。
+- `c19f399`：引入 `@container/composer` 重构输入舱为恒定单行底栏（发送按钮 `h-8` 永久锚定右下角不掉行），更新本地客户端与 GitHub Release `v0.2.0` 双端包
+- 本次提交（2026-12-01 · T3 Code Antigravity）：补齐 AM 协作核心短板——新增已有房间动态绑定/更换工作目录（含未合并 Worktree 保护与最近目录快捷芯片）、拍板卡缺目录前置预警、审查 Prompt 真实只读环境事实注入、步骤阻塞结构化归因（`missing_workspace` / `review_blocked`）+ 带记忆重试 + 一键「绑定目录并重跑 / 带反馈重试 / 人工放行 / 跳过」决策条、以及对话运行中与完结收尾追问自动排队接力执行（26/26 全量测试通过）。

@@ -32,6 +32,7 @@ interface Props {
   agents: AgentConfig[];
   skills?: SkillSummary[];
   defaultWorkspaceDir: string;
+  recentWorkspaces?: string[];
   onOpenSkillsModal?: () => void;
   onClose: () => void;
   onCreate: (input: CreateRoomInput) => Promise<void>;
@@ -41,6 +42,7 @@ export function CreateRoomModal({
   agents,
   skills = [],
   defaultWorkspaceDir,
+  recentWorkspaces = [],
   onOpenSkillsModal,
   onClose,
   onCreate,
@@ -375,7 +377,33 @@ export function CreateRoomModal({
                 </button>
               )}
             </div>
-            {workspaceDir.trim() && (
+            {recentWorkspaces.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-am-muted">最近项目：</span>
+                {recentWorkspaces.slice(0, 4).map((dir) => {
+                  const parts = dir.replace(/\\/g, '/').split('/').filter(Boolean);
+                  const shortLabel =
+                    parts.length <= 2 ? dir : `…/${parts.slice(-2).join('/')}`;
+                  const active = workspaceDir.trim() === dir;
+                  return (
+                    <button
+                      key={dir}
+                      type="button"
+                      onClick={() => setWorkspaceDir(dir)}
+                      title={dir}
+                      className={`am-pressable rounded-[8px] border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                        active
+                          ? 'border-am-accent bg-am-accent-soft text-am-accent'
+                          : 'border-am-border bg-am-surface text-am-soft hover:border-am-border-strong hover:text-am-ink'
+                      }`}
+                    >
+                      {shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {workspaceDir.trim() ? (
               <label className="flex cursor-pointer items-center gap-2 rounded-2xl border border-am-border bg-am-subtle/70 px-3 py-2 text-[11px] text-am-soft">
                 <input
                   type="checkbox"
@@ -387,6 +415,10 @@ export function CreateRoomModal({
                   开启独立 <strong>Git Worktree 隔离</strong>（自动切出隔离分支，完结后可在右侧 Diff 预览并一键合并）
                 </span>
               </label>
+            ) : (
+              <p className="text-[11px] text-am-muted">
+                当前未绑定本地目录：成员将默认处于<strong>只读讨论模式</strong>（不可直接修改代码；入群后也可在顶部随时一键补绑）。
+              </p>
             )}
 
             <label className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl border border-am-border bg-am-subtle/70 px-3 py-2 text-[11px] text-am-soft">

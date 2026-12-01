@@ -133,9 +133,11 @@ interface Props {
   liveNowMs?: number;
   isLatestPendingPlan: boolean;
   latestRoomPlan?: CollaborationPlan;
+  workspaceDir?: string;
   actionBusy: boolean;
   onApprovePlan: (editedPlan: CollaborationPlan) => Promise<void>;
   onRenegotiate: (feedback: string) => Promise<void>;
+  onOpenBindWorkspace?: () => void;
   onRespondPermission: (permId: string, decision: 'approve' | 'reject') => Promise<void>;
 }
 
@@ -152,9 +154,11 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   liveNowMs,
   isLatestPendingPlan,
   latestRoomPlan,
+  workspaceDir,
   actionBusy,
   onApprovePlan,
   onRenegotiate,
+  onOpenBindWorkspace,
   onRespondPermission,
 }: Props) {
   const [isThinkingOpen, setIsThinkingOpen] = useState(false);
@@ -247,10 +251,12 @@ export const ChatMessageItem = memo(function ChatMessageItem({
       <PlanApprovalCard
         plan={isLatestPendingPlan && latestRoomPlan ? latestRoomPlan : cardPlan}
         members={activeMembers}
+        workspaceDir={workspaceDir}
         isLatestPending={isLatestPendingPlan}
         busy={actionBusy}
         onApprove={onApprovePlan}
         onRenegotiate={onRenegotiate}
+        onBindWorkspace={onOpenBindWorkspace}
       />
     );
   }

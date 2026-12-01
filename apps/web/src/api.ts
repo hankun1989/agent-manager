@@ -222,6 +222,16 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ memberIds, renegotiate }),
     }),
+  updateRoomWorkspace: (id: string, workspaceDir: string, useWorktree = false) =>
+    request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/workspace`, {
+      method: 'PATCH',
+      body: JSON.stringify({ workspaceDir, useWorktree }),
+    }),
+  resolveRoomStep: (id: string, stepId: string, action: 'approve_anyway' | 'skip' | 'retry') =>
+    request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/steps/${stepId}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
   updateRoomPlan: (id: string, plan: CollaborationPlan) =>
     request<{ room: Room }>(`/api/rooms/${id}/plan`, {
       method: 'PATCH',

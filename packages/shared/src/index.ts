@@ -166,6 +166,13 @@ export type StepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
 
 export type ReviewVerdict = 'pass' | 'request_changes' | 'blocked';
 
+/** 步骤暂停/阻塞的结构化归因，便于界面直接给出精准恢复动作 */
+export type StepBlockedReason =
+  | 'missing_workspace'
+  | 'review_blocked'
+  | 'review_changes'
+  | 'runtime_error';
+
 export interface WorkflowStep {
   id: string;
   order: number;
@@ -184,6 +191,12 @@ export interface WorkflowStep {
   dependsOnOrders?: number[];
   status: StepStatus;
   reviewVerdict?: ReviewVerdict;
+  /** 最近一次审查意见或失败原因摘要（持久化后重试不再失忆，并供前端阻塞决策条展示） */
+  reviewSummary?: string;
+  /** 最近一次审查员给出的结构化必改/阻塞项清单 */
+  reviewMustFix?: string[];
+  /** 步骤进入 failed/paused 的结构化归因 */
+  blockedReason?: StepBlockedReason;
   reworkCount?: number;
   startedAt?: string;
   finishedAt?: string;

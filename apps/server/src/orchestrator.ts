@@ -1,4 +1,10 @@
-import { closeAcpSessionsByPrefix, runAgent, type DriverPhaseHint } from '@am/drivers';
+import fs from 'node:fs/promises';
+import {
+  closeAcpSessionsByPrefix,
+  expandHomePath,
+  runAgent,
+  type DriverPhaseHint,
+} from '@am/drivers';
 import type {
   AgentConfig,
   ArtifactItem,
@@ -13,6 +19,7 @@ import type {
   RoomCheckpoint,
   RoomMemberModelChoice,
   RoomStatus,
+  StepBlockedReason,
   WorkflowStep,
 } from '@am/shared';
 import { nanoid } from 'nanoid';
@@ -38,7 +45,30 @@ import {
   withStateMdGuardWhenDisabled,
 } from './shared-memory.js';
 import { formatActiveSkillsPromptBlock, resolveActiveSkills } from './skills.js';
-import { buildWorkspaceSnapshot, captureWorkspaceDiffForReview } from './worktree.js';
+import {
+  buildWorkspaceSnapshot,
+  captureWorkspaceDiffForReview,
+  cleanupRoomWorktree,
+  createRoomWorktree,
+  getRoomGitStatus,
+} from './worktree.js';
+
+function summarizeReviewOpinion(raw: string): string {
+  const withoutJson = raw.replace(/```json[\s\S]*?```/gi, '').trim();
+  const singleLine = withoutJson.replace(/\s+/g, ' ').trim();
+  if (!singleLine) return '';
+  return singleLine.length > 320 ? `${singleLine.slice(0, 318)}…` : singleLine;
+}
+
+interface QueuedFollowup {
+  content: string;
+  attachments: AttachmentItem[];
+  messageOverrides?: {
+    modelOverride?: string;
+    effortOverride?: ReasoningEffort;
+    skillIds?: string[];
+  };
+}
 
 function summarizeLiveDetail(rawText: string, fallback: string): string {
   const lines = rawText
@@ -60,6 +90,8 @@ export class RoomOrchestrator {
   private controllers = new Map<string, AbortController>();
   private runningRooms = new Set<string>();
   private stoppingRooms = new Set<string>();
+  private activeRunKind = new Map<string, 'negotiate' | 'execute' | 'chat'>();
+  private queuedFollowups = new Map<string, QueuedFollowup[]>();
   private runPromises = new Map<string, Promise<void>>();
   private roomActivities = new Map<string, Map<string, RoomActivityItem>>();
   private pendingPermissions = new Map<
@@ -645,11 +677,13 @@ export class RoomOrchestrator {
     const controller = new AbortController();
     this.controllers.set(roomId, controller);
     this.runningRooms.add(roomId);
+    this.activeRunKind.set(roomId, 'negotiate');
 
     const runPromise = this.runNegotiationFlow(room, members, controller.signal, userFeedback, autoApprove).finally(
       () => {
         if (this.controllers.get(roomId) === controller) {
           this.controllers.delete(roomId);
+          this.activeRunKind.delete(roomId);
         }
         this.runningRooms.delete(roomId);
         if (this.runPromises.get(roomId) === runPromise) {
@@ -1297,11 +1331,209 @@ export class RoomOrchestrator {
     return room;
   }
 
+  /**
+   * 为已有任务群动态绑定、更换或解绑本地工作目录（支持开启/切换 Git Worktree 隔离）
+   */
+  async updateWorkspace(
+    roomId: string,
+    rawWorkspaceDir: string,
+    useWorktree?: boolean,
+  ): Promise<Room> {
+    let room = this.db.getRoom(roomId);
+    if (!room) throw new Error('任务群不存在');
+
+    const nextDir = rawWorkspaceDir.trim() ? expandHomePath(rawWorkspaceDir.trim()) : '';
+    const nextUseWorktree = Boolean(useWorktree && nextDir);
+
+    if (nextDir) {
+      let stat;
+      try {
+        stat = await fs.stat(nextDir);
+      } catch {
+        throw new Error(`工作目录不存在或无法访问：${nextDir}`);
+      }
+      if (!stat.isDirectory()) {
+        throw new Error(`该路径不是有效文件夹：${nextDir}`);
+      }
+    }
+
+    const sameDir = room.workspaceDir === nextDir;
+    const sameWorktree = Boolean(room.useWorktree) === nextUseWorktree;
+    if (sameDir && sameWorktree) {
+      return room;
+    }
+
+    if (this.isRunning(roomId)) {
+      room = await this.pauseRoom(roomId);
+    } else {
+      room = this.db.getRoom(roomId) ?? room;
+    }
+
+    // 保护已有隔离 Worktree 中尚未合并或尚未提交的成果，防止切换目录时误丢代码
+    if (room.worktreePath && (!sameDir || !nextUseWorktree)) {
+      const gitStatus = await getRoomGitStatus(room).catch(() => null);
+      if (gitStatus && (gitStatus.changedFiles.length > 0 || gitStatus.aheadCommits > 0)) {
+        throw new Error(
+          `当前独立 Worktree 分支（${room.worktreeBranch ?? 'am'}）存在未合并变更（${gitStatus.changedFiles.length} 个改动文件 / ${gitStatus.aheadCommits} 个领先提交），请先在右侧「Git」面板合并或回滚后再更换工作目录`,
+        );
+      }
+      await cleanupRoomWorktree(room).catch(() => {});
+    }
+
+    let worktreeInfo: { worktreePath: string; worktreeBranch: string; baseBranch: string } | null = null;
+    if (nextUseWorktree) {
+      if (sameDir && room.worktreePath) {
+        worktreeInfo = {
+          worktreePath: room.worktreePath,
+          worktreeBranch: room.worktreeBranch ?? `am/${room.id}`,
+          baseBranch: room.baseBranch ?? 'main',
+        };
+      } else {
+        worktreeInfo = await createRoomWorktree(nextDir, room.id, this.db.dataDir);
+      }
+    }
+
+    // 清理旧会话缓存，确保后续各 CLI/ACP 在新工作目录重新建立上下文
+    this.db.clearRoomSessions(room.id);
+    closeAcpSessionsByPrefix(`${room.id}:`);
+
+    // 若存在因「缺工作目录」而被阻塞的步骤，绑定有效目录后顺手清空其缺目录归因，方便立刻一键重跑
+    let patchedPlan = room.plan;
+    if (nextDir && patchedPlan) {
+      const updatedSteps = patchedPlan.steps.map((s) =>
+        s.blockedReason === 'missing_workspace'
+          ? {
+              ...s,
+              reviewSummary: s.reviewSummary
+                ? `${s.reviewSummary}（已补绑工作目录，可重跑落盘）`
+                : undefined,
+            }
+          : s,
+      );
+      patchedPlan = { ...patchedPlan, steps: updatedSteps };
+    }
+
+    const updated = this.updateRoomStatus(room, {
+      workspaceDir: nextDir,
+      useWorktree: Boolean(worktreeInfo),
+      worktreePath: worktreeInfo?.worktreePath,
+      worktreeBranch: worktreeInfo?.worktreeBranch,
+      baseBranch: worktreeInfo?.baseBranch,
+      plan: patchedPlan,
+    });
+    if (!updated) throw new Error('任务群已被删除');
+
+    if (nextDir) {
+      this.postSystemMessage(
+        updated,
+        worktreeInfo
+          ? `📂 工作目录已绑定为 \`${nextDir}\`，并已创建独立 Git Worktree 分支 \`${worktreeInfo.worktreeBranch}\`（路径 \`${worktreeInfo.worktreePath}\`）。后续可写步骤与 \`@成员\` 将具备真实文件修改权限。`
+          : `📂 工作目录已绑定为 \`${nextDir}\`。后续可写步骤与 \`@成员\` 将具备真实文件修改权限（旧 CLI 会话已自动重置以切入新目录）。`,
+        'status',
+      );
+    } else {
+      this.postSystemMessage(
+        updated,
+        '📂 已解除工作目录绑定，本群已切回**纯只读讨论模式**（所有成员仅输出方案与补丁，不会修改本地磁盘文件）。',
+        'status',
+      );
+    }
+
+    return updated;
+  }
+
+  /**
+   * 人工介入处理已阻塞或失败的步骤：放行通过 / 跳过本步 / 重跑本步
+   */
+  async resolveStep(
+    roomId: string,
+    stepId: string,
+    action: 'approve_anyway' | 'skip' | 'retry',
+  ): Promise<Room> {
+    if (this.isRunning(roomId)) {
+      throw new Error('该任务群正在运行中，请先暂停后再处理步骤状态');
+    }
+    const existing = this.db.getRoom(roomId);
+    if (!existing) throw new Error('任务群不存在');
+    if (!existing.plan?.approved) {
+      throw new Error('当前分工方案尚未拍板确认，无法调整执行步骤');
+    }
+
+    const idx = existing.plan.steps.findIndex((s) => s.id === stepId);
+    if (idx === -1) {
+      throw new Error('未找到对应的执行步骤');
+    }
+
+    const targetStep = existing.plan.steps[idx];
+    const nowIso = new Date().toISOString();
+    const steps = existing.plan.steps.map((s, i) => {
+      if (i !== idx) return s;
+      if (action === 'approve_anyway') {
+        return {
+          ...s,
+          status: 'done' as const,
+          reviewVerdict: 'pass' as const,
+          blockedReason: undefined,
+          reviewSummary: undefined,
+          reviewMustFix: undefined,
+          finishedAt: nowIso,
+        };
+      }
+      if (action === 'skip') {
+        return {
+          ...s,
+          status: 'skipped' as const,
+          blockedReason: undefined,
+          finishedAt: nowIso,
+        };
+      }
+      // retry：保留上次阻塞/审查上下文（让执行者不再失忆），但重置自动返工配额
+      return {
+        ...s,
+        status: 'pending' as const,
+        reworkCount: 0,
+        blockedReason: undefined,
+      };
+    });
+
+    const nextPendingIdx = steps.findIndex((s) => s.status !== 'done' && s.status !== 'skipped');
+    const updated = this.updateRoomStatus(existing, {
+      status: 'executing',
+      currentStepIndex: nextPendingIdx === -1 ? idx : nextPendingIdx,
+      plan: { ...existing.plan, steps },
+    });
+    if (!updated) throw new Error('任务群已被删除');
+
+    if (action === 'approve_anyway') {
+      this.postSystemMessage(
+        updated,
+        `✅ 你已人工拍板放行第 ${targetStep.order} 步「${targetStep.title}」，流水线将继续推进后续环节…`,
+        'status',
+      );
+    } else if (action === 'skip') {
+      this.postSystemMessage(
+        updated,
+        `⏭️ 你已跳过第 ${targetStep.order} 步「${targetStep.title}」，流水线将继续推进后续环节…`,
+        'status',
+      );
+    } else {
+      this.postSystemMessage(
+        updated,
+        `🔁 正在携带最新上下文重新执行第 ${targetStep.order} 步「${targetStep.title}」…`,
+        'status',
+      );
+    }
+
+    this.launchExecutionLoop(updated);
+    return updated;
+  }
+
   /** 随时暂停正在运行的 CLI 进程，并等待执行循环与子进程清理屏障收敛 */
   async pauseRoom(roomId: string): Promise<Room> {
     const existing = this.db.getRoom(roomId);
     if (!existing) throw new Error('任务群不存在');
 
+    this.queuedFollowups.delete(roomId);
     const controller = this.controllers.get(roomId);
     const pendingRun = this.runPromises.get(roomId);
     this.cancelRoomPermissions(roomId);
@@ -1403,14 +1635,26 @@ export class RoomOrchestrator {
     const controller = new AbortController();
     this.controllers.set(room.id, controller);
     this.runningRooms.add(room.id);
+    this.activeRunKind.set(room.id, 'execute');
 
     const runPromise = this.runExecutionLoop(room.id, controller.signal).finally(() => {
       if (this.controllers.get(room.id) === controller) {
         this.controllers.delete(room.id);
+        this.activeRunKind.delete(room.id);
       }
       this.runningRooms.delete(room.id);
       if (this.runPromises.get(room.id) === runPromise) {
         this.runPromises.delete(room.id);
+      }
+
+      // 若在任务收尾瞬间（如刚置为 completed 正在写用量卡时）有用户追问入队，收尾完毕后立刻接力执行
+      if (!controller.signal.aborted && !this.stoppingRooms.has(room.id) && this.db.getRoom(room.id)) {
+        const queue = this.queuedFollowups.get(room.id);
+        const next = queue?.shift();
+        if (queue && queue.length === 0) this.queuedFollowups.delete(room.id);
+        if (next) {
+          this.launchDirectFollowup(room.id, next);
+        }
       }
     });
     this.runPromises.set(room.id, runPromise);
@@ -1439,13 +1683,18 @@ export class RoomOrchestrator {
         }
       }
 
+      /** 判断某步骤在规划中是否预期写工作区 */
+      const stepRequestsWrite = (step: WorkflowStep): boolean => {
+        if (step.writeAccess === 'read_only') return false;
+        const role = room!.plan!.roles.find((r) => r.agentId === step.assigneeAgentId);
+        return step.writeAccess === 'workspace_write' || role?.writeAccess === 'workspace_write';
+      };
+
       /** 判断某步骤有效的写权限模式（优先步骤级细粒度权限，其次角色级权限） */
       const resolveStepAccessMode = (step: WorkflowStep): 'read_only' | 'workspace_write' => {
         if (step.writeAccess === 'read_only') return 'read_only';
         const assignee = this.db.getAgent(step.assigneeAgentId);
-        const role = room!.plan!.roles.find((r) => r.agentId === step.assigneeAgentId);
-        const requestedWrite =
-          step.writeAccess === 'workspace_write' || role?.writeAccess === 'workspace_write';
+        const requestedWrite = stepRequestsWrite(step);
         return requestedWrite &&
           assignee?.capabilities.canEditFiles &&
           (room!.worktreePath || room!.workspaceDir)
@@ -1460,7 +1709,12 @@ export class RoomOrchestrator {
 
         const assignee = this.db.getAgent(step.assigneeAgentId);
         if (!assignee) {
-          steps[i] = { ...step, status: 'failed' };
+          steps[i] = {
+            ...step,
+            status: 'failed',
+            blockedReason: 'runtime_error',
+            reviewSummary: `第 ${step.order} 步负责人已不存在`,
+          };
           room = this.updateRoomStatus(room!, {
             currentStepIndex: i,
             plan: { ...room!.plan!, steps },
@@ -1469,17 +1723,37 @@ export class RoomOrchestrator {
         }
 
         const role = room!.plan!.roles.find((r) => r.agentId === assignee.id);
+        const requestedWrite = stepRequestsWrite(step);
         const accessMode = resolveStepAccessMode(step);
+        const downgradedNoWorkspace =
+          requestedWrite && accessMode === 'read_only' && !(room!.worktreePath || room!.workspaceDir);
 
         this.postSystemMessage(
           room!,
-          `**第 ${step.order}/${steps.length} 步「${step.title}」启动** — 交由 **${assignee.name}**（${role?.roleTitle ?? '执行成员'}，${accessMode === 'workspace_write' ? '可写工作区' : '只读'}）负责，预期产出：${step.expectedDeliverable}`,
+          `**第 ${step.order}/${steps.length} 步「${step.title}」启动** — 交由 **${assignee.name}**（${role?.roleTitle ?? '执行成员'}，${
+            accessMode === 'workspace_write'
+              ? '可写工作区'
+              : downgradedNoWorkspace
+                ? '只读·未绑目录已降级'
+                : '只读'
+          }）负责，预期产出：${step.expectedDeliverable}`,
           'step_start',
           { stepId: step.id, order: step.order, assigneeAgentId: assignee.id },
         );
 
         let reworkCount = step.reworkCount ?? 0;
-        let reworkFeedback: { reviewerName: string; reviewContent: string; mustFix?: string[] } | undefined;
+        const priorReviewerName = step.reviewerAgentId
+          ? this.db.getAgent(step.reviewerAgentId)?.name ?? '上次审查/系统'
+          : '上次执行';
+        // 若该步骤曾因审查未过或阻塞暂停，重试时自动注入上次诊断上下文，避免执行者“失忆”重复踩坑
+        let reworkFeedback: { reviewerName: string; reviewContent: string; mustFix?: string[] } | undefined =
+          step.reviewSummary || (step.reviewMustFix && step.reviewMustFix.length > 0)
+            ? {
+                reviewerName: priorReviewerName,
+                reviewContent: step.reviewSummary || '上次执行未能通过审查，请结合以下问题清单修正。',
+                mustFix: step.reviewMustFix,
+              }
+            : undefined;
         let latestArtifact: ArtifactItem | undefined;
 
         // 支持首次交付 + 被审查员打回 request_changes 后的自动返工闭环
@@ -1520,6 +1794,8 @@ export class RoomOrchestrator {
             role,
             step: steps[i],
             plan: room.plan!,
+            accessMode,
+            requestedWrite,
             priorArtifacts,
             recentUserNotes,
             memories: workspaceMemories,
@@ -1530,7 +1806,9 @@ export class RoomOrchestrator {
           });
 
           const stagePrefix = reworkFeedback
-            ? `返工修复 (${reworkCount}/${MAX_AUTO_REWORK}) · 步骤 ${step.order}/${steps.length}`
+            ? reworkCount > 0
+              ? `返工修复 (${reworkCount}/${MAX_AUTO_REWORK}) · 步骤 ${step.order}/${steps.length}`
+              : `重试修复 · 步骤 ${step.order}/${steps.length}`
             : `步骤 ${step.order}/${steps.length} · ${step.title}`;
 
           const result = await this.invokeAgentToChat({
@@ -1570,6 +1848,9 @@ export class RoomOrchestrator {
             steps[i] = {
               ...steps[i],
               status: 'done',
+              reviewSummary: undefined,
+              reviewMustFix: undefined,
+              blockedReason: undefined,
               reworkCount,
               finishedAt: new Date().toISOString(),
               artifactId: latestArtifact.id,
@@ -1596,6 +1877,8 @@ export class RoomOrchestrator {
             reviewerRole,
             step: steps[i],
             assigneeName: assignee.name,
+            executionAccessMode: accessMode,
+            requestedWrite,
             deliverableContent: result.content,
             gitDiffSummary,
             skillsBlock: formatActiveSkillsPromptBlock(stepSkills, 'review'),
@@ -1636,6 +1919,9 @@ export class RoomOrchestrator {
               ...steps[i],
               status: 'done',
               reviewVerdict: 'pass',
+              reviewSummary: undefined,
+              reviewMustFix: undefined,
+              blockedReason: undefined,
               reworkCount,
               finishedAt: new Date().toISOString(),
               artifactId: latestArtifact.id,
@@ -1645,7 +1931,13 @@ export class RoomOrchestrator {
 
           if (decision.verdict === 'request_changes' && reworkCount < MAX_AUTO_REWORK) {
             reworkCount += 1;
-            steps[i] = { ...steps[i], reworkCount, reviewVerdict: 'request_changes' };
+            steps[i] = {
+              ...steps[i],
+              reworkCount,
+              reviewVerdict: 'request_changes',
+              reviewSummary: summarizeReviewOpinion(reviewRes.content),
+              reviewMustFix: decision.mustFix,
+            };
             reworkFeedback = {
               reviewerName: reviewer.name,
               reviewContent: reviewRes.content,
@@ -1659,11 +1951,20 @@ export class RoomOrchestrator {
             continue;
           }
 
-          // 达到自动返工上限或被标记为 blocked：停止流水线并交由人类决策
+          // 达到自动返工上限或被标记为 blocked：持久化结构化归因并交由人类决策
+          const blockedReason: StepBlockedReason =
+            downgradedNoWorkspace
+              ? 'missing_workspace'
+              : decision.verdict === 'blocked'
+                ? 'review_blocked'
+                : 'review_changes';
           steps[i] = {
             ...steps[i],
             status: 'failed',
             reviewVerdict: decision.verdict,
+            reviewSummary: summarizeReviewOpinion(reviewRes.content),
+            reviewMustFix: decision.mustFix,
+            blockedReason,
             reworkCount,
             artifactId: latestArtifact.id,
           };
@@ -1672,9 +1973,11 @@ export class RoomOrchestrator {
             plan: { ...room.plan!, steps },
           });
           throw new Error(
-            decision.verdict === 'blocked'
-              ? `第 ${step.order} 步被审查员 ${reviewer.name} 标记为阻塞（blocked），已暂停等待你拍板处理`
-              : `第 ${step.order} 步经自动返工后仍需修改，已暂停等待你进一步指示`,
+            blockedReason === 'missing_workspace'
+              ? `第 ${step.order} 步因本群尚未绑定本地工作目录而被限制为只读，无法真实落盘修改文件。请点击下方「绑定工作目录并重跑」，或选择「人工放行」直接推进后续环节。`
+              : decision.verdict === 'blocked'
+                ? `第 ${step.order} 步被审查员 ${reviewer.name} 标记为阻塞（blocked），已暂停等待你拍板处理（可在下方选择重试、人工放行或跳过本步）`
+                : `第 ${step.order} 步经自动返工后仍需修改，已暂停等待你进一步指示（可在下方选择重试、人工放行或跳过本步）`,
           );
         }
 
@@ -1849,7 +2152,18 @@ export class RoomOrchestrator {
       // 用户主动暂停时把 running 复位为 pending；真实错误失败时标记为 failed 以便用户定位与处理
       const failedOrPending: 'pending' | 'failed' = signal.aborted ? 'pending' : 'failed';
       const updatedSteps = latest.plan?.steps.map((s) =>
-        s.status === 'running' ? { ...s, status: failedOrPending } : s,
+        s.status === 'running'
+          ? {
+              ...s,
+              status: failedOrPending,
+              ...(failedOrPending === 'failed' && !s.blockedReason
+                ? {
+                    blockedReason: 'runtime_error' as StepBlockedReason,
+                    reviewSummary: msg.slice(0, 320),
+                  }
+                : {}),
+            }
+          : s,
       );
       const updated = this.updateRoomStatus(latest, {
         status: nextStatus,
@@ -1926,15 +2240,29 @@ export class RoomOrchestrator {
       return slugRe.test(cleanContent) || nameRe.test(cleanContent);
     });
 
-    // 2. 若当前房间正在后台执行中，记录补充说明供下一轮或暂停后使用
+    // 2. 若当前房间正在后台执行中：对话模式或流水线完结收尾瞬间自动排队接力执行；执行中明确提示注入下一环节
     if (this.isRunning(roomId)) {
-      this.postSystemMessage(
-        room,
-        `已记录你的消息${
-          mentioned.length > 0 ? `（呼叫 ${mentioned.map((m) => `@${m.slug}`).join(' / ')}）` : ''
-        }。当前成员正在执行中，待本轮输出完成或点击暂停后将立即响应。`,
-        'status',
-      );
+      const runKind = this.activeRunKind.get(roomId);
+      if (runKind === 'chat' || room.status === 'completed') {
+        const list = this.queuedFollowups.get(roomId) ?? [];
+        list.push({ content: cleanContent, attachments, messageOverrides });
+        this.queuedFollowups.set(roomId, list);
+        this.postSystemMessage(
+          room,
+          `📥 已加入待处理队列（第 ${list.length} 条${
+            mentioned.length > 0 ? `，呼叫 ${mentioned.map((m) => `@${m.slug}`).join(' / ')}` : ''
+          }），当前输出收尾后将自动接着响应。`,
+          'status',
+        );
+      } else {
+        this.postSystemMessage(
+          room,
+          `📝 已记录你的补充说明${
+            mentioned.length > 0 ? `（含 ${mentioned.map((m) => `@${m.slug}`).join(' / ')}）` : ''
+          }，将自动注入下一执行环节上下文；如需立即打断当前步骤并单独对话，请先点击右上角「暂停」。`,
+          'status',
+        );
+      }
       return userMsg;
     }
 
@@ -1951,6 +2279,34 @@ export class RoomOrchestrator {
     }
 
     // 5. 会话延续直驱模式：已有分工（或明确 @了谁），直接唤醒目标成员干活/回复，绝不重复商量分工！
+    this.launchDirectFollowup(roomId, {
+      content: cleanContent,
+      attachments,
+      messageOverrides,
+    });
+
+    return userMsg;
+  }
+
+  /** 启动直接跟进对话 / @点名派活，并在本轮结束后自动消耗排队中的后续消息 */
+  private launchDirectFollowup(roomId: string, payload: QueuedFollowup): void {
+    const room = this.db.getRoom(roomId);
+    if (!room) return;
+    const members = this.getRoomMembers(room);
+    if (members.length === 0) return;
+
+    const cleanContent = payload.content;
+    const attachments = payload.attachments;
+    const messageOverrides = payload.messageOverrides;
+
+    const escapeReg = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const mentioned = members.filter((m) => {
+      // 兼容中文紧邻无空格写法（如 "@codex帮我改一下"、"@Codex："）
+      const slugRe = new RegExp(`@${escapeReg(m.slug)}(?![a-zA-Z0-9_-])`, 'i');
+      const nameRe = new RegExp(`@${escapeReg(m.name)}(?![a-zA-Z0-9_-])`, 'i');
+      return slugRe.test(cleanContent) || nameRe.test(cleanContent);
+    });
+
     let targets = mentioned;
     if (targets.length === 0 && members.length > 0) {
       const recentMsgs = this.db.listMessages(room.id);
@@ -1991,126 +2347,136 @@ export class RoomOrchestrator {
       targets = [picked ?? members[0]];
     }
 
-    if (targets.length > 0) {
-      const controller = new AbortController();
-      this.controllers.set(roomId, controller);
-      this.runningRooms.add(roomId);
+    if (targets.length === 0) return;
 
-      const runPromise = (async () => {
-        try {
-          const recent = this.db.listMessages(room.id);
-          const recentArtifacts = this.db.listArtifacts(room.id).filter((a) => a.kind !== 'plan');
-          const mergedAttachments =
-            attachments.length > 0 ? attachments : this.collectRoomAttachments(room.id);
-          const hasWorkspace = Boolean(room.worktreePath || room.workspaceDir);
-          const planApproved = Boolean(room.plan?.approved);
+    const controller = new AbortController();
+    this.controllers.set(roomId, controller);
+    this.runningRooms.add(roomId);
+    this.activeRunKind.set(roomId, 'chat');
 
-          for (const target of targets) {
-            if (controller.signal.aborted) break;
-            const latestRoom = this.db.getRoom(roomId) ?? room;
-            const role = latestRoom.plan?.roles.find((r) => r.agentId === target.id);
-            // 只要本群首次分工已拍板过，原定可写角色或被用户直接 @点名派活的可编辑成员均可读写工作区干活！
-            const allowWrite =
-              planApproved &&
-              hasWorkspace &&
-              target.capabilities.canEditFiles &&
-              (role?.writeAccess === 'workspace_write' || mentioned.some((m) => m.id === target.id));
-            const accessMode: 'read_only' | 'workspace_write' = allowWrite
-              ? 'workspace_write'
-              : 'read_only';
+    const runPromise = (async () => {
+      try {
+        const recent = this.db.listMessages(room.id);
+        const recentArtifacts = this.db.listArtifacts(room.id).filter((a) => a.kind !== 'plan');
+        const mergedAttachments =
+          attachments.length > 0 ? attachments : this.collectRoomAttachments(room.id);
+        const hasWorkspace = Boolean(room.worktreePath || room.workspaceDir);
+        const planApproved = Boolean(room.plan?.approved);
 
-            let prevTreeSha: string | undefined;
-            if (accessMode === 'workspace_write') {
-              const cps = this.db.listCheckpoints(latestRoom.id);
-              prevTreeSha = cps[cps.length - 1]?.treeSha;
-            }
+        for (const target of targets) {
+          if (controller.signal.aborted) break;
+          const latestRoom = this.db.getRoom(roomId) ?? room;
+          const role = latestRoom.plan?.roles.find((r) => r.agentId === target.id);
+          // 只要本群首次分工已拍板过，原定可写角色或被用户直接 @点名派活的可编辑成员均可读写工作区干活！
+          const allowWrite =
+            planApproved &&
+            hasWorkspace &&
+            target.capabilities.canEditFiles &&
+            (role?.writeAccess === 'workspace_write' || mentioned.some((m) => m.id === target.id));
+          const accessMode: 'read_only' | 'workspace_write' = allowWrite
+            ? 'workspace_write'
+            : 'read_only';
 
-            const followSyncEnabled = latestRoom.syncMemory !== false;
-            const followMemories = followSyncEnabled
-              ? this.db.listMemories(latestRoom.workspaceDir || '__global__')
-              : [];
-            const followSharedState = followSyncEnabled
-              ? await readSharedStateMd(latestRoom.worktreePath || latestRoom.workspaceDir)
-              : null;
-            const turnSkills = await resolveActiveSkills({
-              roomSkillIds: latestRoom.skillIds,
-              overrideSkillIds: messageOverrides?.skillIds,
-              inlineTexts: [latestRoom.objective, cleanContent],
-              workspaceDir: latestRoom.worktreePath || latestRoom.workspaceDir,
-              dataDir: this.db.dataDir,
-            });
+          let prevTreeSha: string | undefined;
+          if (accessMode === 'workspace_write') {
+            const cps = this.db.listCheckpoints(latestRoom.id);
+            prevTreeSha = cps[cps.length - 1]?.treeSha;
+          }
 
-            const prompt = buildMentionReplyPrompt({
-              room: latestRoom,
-              agent: target,
-              role,
-              accessMode,
-              recentMessages: recent,
-              recentArtifacts,
-              userMessage: cleanContent,
-              attachments: mergedAttachments,
-              memories: followMemories,
-              sharedStateMd: followSharedState?.content,
-              skillsBlock: formatActiveSkillsPromptBlock(turnSkills, 'execute'),
-            });
+          const followSyncEnabled = latestRoom.syncMemory !== false;
+          const followMemories = followSyncEnabled
+            ? this.db.listMemories(latestRoom.workspaceDir || '__global__')
+            : [];
+          const followSharedState = followSyncEnabled
+            ? await readSharedStateMd(latestRoom.worktreePath || latestRoom.workspaceDir)
+            : null;
+          const turnSkills = await resolveActiveSkills({
+            roomSkillIds: latestRoom.skillIds,
+            overrideSkillIds: messageOverrides?.skillIds,
+            inlineTexts: [latestRoom.objective, cleanContent],
+            workspaceDir: latestRoom.worktreePath || latestRoom.workspaceDir,
+            dataDir: this.db.dataDir,
+          });
 
-            // 单条消息模型/推理临时覆盖仅在明确对单个目标发送时生效
-            const singleOverride = targets.length === 1 ? messageOverrides : undefined;
-            await this.invokeAgentToChat({
-              room: latestRoom,
-              agent: target,
-              prompt,
-              accessMode,
-              phaseHint: accessMode === 'workspace_write' ? 'execute' : 'chat',
-              modelOverride: singleOverride?.modelOverride,
-              effortOverride: singleOverride?.effortOverride,
-              kind: 'text',
-              roleBadge: role?.roleTitle,
-              stageLabel:
-                accessMode === 'workspace_write'
-                  ? `直接执行 · @${target.slug} 正在处理你的指令`
-                  : `定向回复 · @${target.slug} 正在响应`,
-              signal: controller.signal,
-              attachments: mergedAttachments,
-            });
+          const prompt = buildMentionReplyPrompt({
+            room: latestRoom,
+            agent: target,
+            role,
+            accessMode,
+            recentMessages: recent,
+            recentArtifacts,
+            userMessage: cleanContent,
+            attachments: mergedAttachments,
+            memories: followMemories,
+            sharedStateMd: followSharedState?.content,
+            skillsBlock: formatActiveSkillsPromptBlock(turnSkills, 'execute'),
+          });
 
-            const afterRoom = this.db.getRoom(latestRoom.id);
-            if (accessMode === 'workspace_write' && afterRoom) {
-              const cp = await captureRoomCheckpoint(afterRoom, {
-                label: `群聊指令执行 (@${target.slug})`,
-                parentTreeSha: prevTreeSha,
-              }).catch(() => null);
-              if (cp && cp.changedFilesCount > 0 && this.db.getRoom(afterRoom.id)) {
-                this.db.saveCheckpoint(cp);
-                this.hub.broadcast({ type: 'checkpoint:created', checkpoint: cp });
-                if (afterRoom.syncMemory !== false) {
-                  await syncSharedStateMd({
-                    cwd: afterRoom.worktreePath || afterRoom.workspaceDir,
-                    roomTitle: afterRoom.title,
-                    summaryLine: `群聊跟进修改 (@${target.slug})：${cleanContent.slice(0, 90)}`,
-                    hasCodeChanges: true,
-                  }).catch(() => undefined);
-                }
+          // 单条消息模型/推理临时覆盖仅在明确对单个目标发送时生效
+          const singleOverride = targets.length === 1 ? messageOverrides : undefined;
+          await this.invokeAgentToChat({
+            room: latestRoom,
+            agent: target,
+            prompt,
+            accessMode,
+            phaseHint: accessMode === 'workspace_write' ? 'execute' : 'chat',
+            modelOverride: singleOverride?.modelOverride,
+            effortOverride: singleOverride?.effortOverride,
+            kind: 'text',
+            roleBadge: role?.roleTitle,
+            stageLabel:
+              accessMode === 'workspace_write'
+                ? `直接执行 · @${target.slug} 正在处理你的指令`
+                : `定向回复 · @${target.slug} 正在响应`,
+            signal: controller.signal,
+            attachments: mergedAttachments,
+          });
+
+          const afterRoom = this.db.getRoom(latestRoom.id);
+          if (accessMode === 'workspace_write' && afterRoom) {
+            const cp = await captureRoomCheckpoint(afterRoom, {
+              label: `群聊指令执行 (@${target.slug})`,
+              parentTreeSha: prevTreeSha,
+            }).catch(() => null);
+            if (cp && cp.changedFilesCount > 0 && this.db.getRoom(afterRoom.id)) {
+              this.db.saveCheckpoint(cp);
+              this.hub.broadcast({ type: 'checkpoint:created', checkpoint: cp });
+              if (afterRoom.syncMemory !== false) {
+                await syncSharedStateMd({
+                  cwd: afterRoom.worktreePath || afterRoom.workspaceDir,
+                  roomTitle: afterRoom.title,
+                  summaryLine: `群聊跟进修改 (@${target.slug})：${cleanContent.slice(0, 90)}`,
+                  hasCodeChanges: true,
+                }).catch(() => undefined);
               }
             }
           }
-        } catch (err) {
-          if (!controller.signal.aborted) {
-            const msg = err instanceof Error ? err.message : String(err);
-            this.postSystemMessage(room, `处理消息出错：${msg}`, 'error');
-          }
-        } finally {
-          if (this.controllers.get(roomId) === controller) {
-            this.controllers.delete(roomId);
-            this.runPromises.delete(roomId);
-          }
-          this.runningRooms.delete(roomId);
         }
-      })();
-      this.runPromises.set(roomId, runPromise);
-    }
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.postSystemMessage(room, `处理消息出错：${msg}`, 'error');
+        }
+      } finally {
+        if (this.controllers.get(roomId) === controller) {
+          this.controllers.delete(roomId);
+          this.activeRunKind.delete(roomId);
+          this.runPromises.delete(roomId);
+        }
+        this.runningRooms.delete(roomId);
 
-    return userMsg;
+        // 若未中止且有排队中的后续对话，自动接力取出下一条执行
+        if (!controller.signal.aborted && !this.stoppingRooms.has(roomId) && this.db.getRoom(roomId)) {
+          const queue = this.queuedFollowups.get(roomId);
+          const next = queue?.shift();
+          if (queue && queue.length === 0) this.queuedFollowups.delete(roomId);
+          if (next) {
+            this.launchDirectFollowup(roomId, next);
+          }
+        }
+      }
+    })();
+    this.runPromises.set(roomId, runPromise);
   }
 
   private renderPlanMarkdown(plan: CollaborationPlan): string {

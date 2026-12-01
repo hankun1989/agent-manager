@@ -976,3 +976,315 @@ test('Skills 零拷贝多源发现、软链导入、新建与跨 CLI 协商/执�
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('已有房间支持事后绑定工作目录、精准归因 missing_workspace、带记忆重试与人工放行步骤', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'am-workspace-resolve-'));
+  const targetProjectDir = path.join(tmpDir, 'real-project');
+  await fs.mkdir(targetProjectDir, { recursive: true });
+  const promptLogPath = path.join(tmpDir, 'prompts.jsonl');
+  const mockBin = path.join(tmpDir, 'mock-workflow.mjs');
+
+  await fs.writeFile(
+    mockBin,
+    `#!/usr/bin/env node
+import fs from 'node:fs';
+const prompt = process.argv[process.argv.length - 1] ?? '';
+const logPath = process.env.MOCK_LOG;
+fs.appendFileSync(logPath, JSON.stringify({ cwd: process.cwd(), prompt }) + '\\n', 'utf8');
+
+if (prompt.includes('质量审查员') || prompt.includes('只读审查环节')) {
+  if (prompt.includes('尚未绑定本地工作目录')) {
+    console.log('未绑定目录无法落盘验证。\\n\`\`\`json\\n{"verdict":"blocked","mustFix":["请先为本群绑定本地工作目录后再重跑落盘"]}\\n\`\`\`');
+  } else if (prompt.includes('第 2 步')) {
+    console.log('故意触发第二步阻塞以便验证人工放行。\\n\`\`\`json\\n{"verdict":"blocked","mustFix":["需要人工确认是否放行"]}\\n\`\`\`');
+  } else {
+    console.log('已在真实工作区完成落盘并核验通过。\\n\`\`\`json\\n{"verdict":"pass","mustFix":[]}\\n\`\`\`');
+  }
+} else {
+  console.log('执行完成：当前目录=' + process.cwd());
+}
+`,
+    { mode: 0o755 },
+  );
+
+  const srv = await createServer({ dataDir: tmpDir, enableScheduler: false });
+  try {
+    const coderRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/agents',
+      payload: {
+        name: 'CoderBot',
+        slug: 'coder-bot',
+        protocol: 'cli',
+        command: process.execPath,
+        args: [mockBin, '{{prompt}}'],
+        promptMode: 'arg',
+        outputParser: 'plain_text',
+        env: { MOCK_LOG: promptLogPath },
+        capabilities: {
+          summary: '编码实现',
+          strengths: ['实现'],
+          canEditFiles: true,
+          canRunCommands: true,
+          speedTier: 'fast',
+        },
+      },
+    });
+    const reviewerRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/agents',
+      payload: {
+        name: 'ReviewBot',
+        slug: 'review-bot',
+        protocol: 'cli',
+        command: process.execPath,
+        args: [mockBin, '{{prompt}}'],
+        promptMode: 'arg',
+        outputParser: 'plain_text',
+        env: { MOCK_LOG: promptLogPath },
+        capabilities: {
+          summary: '质量审查',
+          strengths: ['审查'],
+          canEditFiles: false,
+          canRunCommands: false,
+          speedTier: 'fast',
+        },
+      },
+    });
+    const coderId = coderRes.json().agent.id as string;
+    const reviewerId = reviewerRes.json().agent.id as string;
+
+    // 1. 建群时故意不绑定 workspaceDir
+    const roomRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/rooms',
+      payload: {
+        title: '缺目录阻塞与事后补绑测试',
+        objective: '测试事后绑定目录与人工放行',
+        workspaceDir: '',
+        memberIds: [coderId, reviewerId],
+        autoStartNegotiation: false,
+      },
+    });
+    assert.equal(roomRes.statusCode, 201);
+    const roomId = roomRes.json().room.id as string;
+
+    // 2. 拍板一个包含可写步骤 1 + 审查步骤 2 的方案
+    const approveRes = await srv.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/approve`,
+      payload: {
+        plan: {
+          version: 1,
+          summary: '两步验证流程',
+          rationale: '测试阻塞归因与恢复',
+          roles: [
+            {
+              agentId: coderId,
+              agentName: 'CoderBot',
+              roleTitle: '实现工程师',
+              responsibilities: '修改代码',
+              writeAccess: 'workspace_write',
+            },
+            {
+              agentId: reviewerId,
+              agentName: 'ReviewBot',
+              roleTitle: '审查员',
+              responsibilities: '质量把关',
+              writeAccess: 'read_only',
+            },
+          ],
+          steps: [
+            {
+              id: 'step_one',
+              order: 1,
+              title: '实现核心改动',
+              description: '写入项目文件',
+              assigneeAgentId: coderId,
+              reviewerAgentId: reviewerId,
+              writeAccess: 'workspace_write',
+              expectedDeliverable: '已修改代码',
+              status: 'pending',
+            },
+            {
+              id: 'step_two',
+              order: 2,
+              title: '最终验收',
+              description: '验收总结',
+              assigneeAgentId: coderId,
+              reviewerAgentId: reviewerId,
+              writeAccess: 'read_only',
+              expectedDeliverable: '验收报告',
+              status: 'pending',
+            },
+          ],
+          approved: false,
+        },
+      },
+    });
+    assert.equal(approveRes.statusCode, 200);
+
+    // 3. 第 1 步因缺目录被降级只读 -> 审查员返回 blocked -> 精准归因为 missing_workspace
+    await waitForRoomStatus(async () => srv.db.getRoom(roomId)!.status, 'paused');
+    const pausedRoom = srv.db.getRoom(roomId)!;
+    const step1 = pausedRoom.plan!.steps[0];
+    assert.equal(step1.status, 'failed');
+    assert.equal(step1.blockedReason, 'missing_workspace');
+    assert.deepEqual(step1.reviewMustFix, ['请先为本群绑定本地工作目录后再重跑落盘']);
+
+    // 4. 事后绑定不存在目录应被拦截；绑定真实目录应成功
+    const badWsRes = await srv.app.inject({
+      method: 'PATCH',
+      url: `/api/rooms/${roomId}/workspace`,
+      payload: { workspaceDir: path.join(tmpDir, 'non-existent-dir') },
+    });
+    assert.equal(badWsRes.statusCode, 400);
+
+    const bindWsRes = await srv.app.inject({
+      method: 'PATCH',
+      url: `/api/rooms/${roomId}/workspace`,
+      payload: { workspaceDir: targetProjectDir, useWorktree: false },
+    });
+    assert.equal(bindWsRes.statusCode, 200);
+    assert.equal(bindWsRes.json().room.workspaceDir, targetProjectDir);
+
+    // 5. 带上次阻塞记忆重跑第 1 步 -> 第 1 步通过，并进入第 2 步后因第 2 步阻塞暂停
+    const retryRes = await srv.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/steps/step_one/resolve`,
+      payload: { action: 'retry' },
+    });
+    assert.equal(retryRes.statusCode, 200);
+    await waitForRoomStatus(async () => srv.db.getRoom(roomId)!.status, 'paused');
+
+    const afterRetryRoom = srv.db.getRoom(roomId)!;
+    assert.equal(afterRetryRoom.plan!.steps[0].status, 'done');
+    assert.equal(afterRetryRoom.plan!.steps[1].status, 'failed');
+    assert.equal(afterRetryRoom.plan!.steps[1].blockedReason, 'review_blocked');
+
+    // 验证重跑第 1 步时：cwd 已切换到真实绑定目录，且提示词保留了上次阻塞反馈（未失忆）
+    const logs = (await fs.readFile(promptLogPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { cwd: string; prompt: string });
+    const realProjectCanonical = await fs.realpath(targetProjectDir);
+    const retryExecLog = logs.find(
+      (entry) =>
+        entry.prompt.includes('实现核心改动') &&
+        entry.prompt.includes('请先为本群绑定本地工作目录后再重跑落盘'),
+    );
+    assert.ok(retryExecLog, '重试步骤应自动注入上次阻塞诊断清单');
+    assert.equal(await fs.realpath(retryExecLog.cwd), realProjectCanonical);
+
+    // 6. 人工放行第 2 步 -> 任务群顺利完结
+    const passRes = await srv.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/steps/step_two/resolve`,
+      payload: { action: 'approve_anyway' },
+    });
+    assert.equal(passRes.statusCode, 200);
+    await waitForRoomStatus(async () => srv.db.getRoom(roomId)!.status, 'completed');
+    assert.equal(srv.db.getRoom(roomId)!.plan!.steps[1].status, 'done');
+
+    // 7. 完结后也支持一键解绑回归只读讨论模式
+    const unbindRes = await srv.app.inject({
+      method: 'PATCH',
+      url: `/api/rooms/${roomId}/workspace`,
+      payload: { workspaceDir: '' },
+    });
+    assert.equal(unbindRes.statusCode, 200);
+    assert.equal(unbindRes.json().room.workspaceDir, '');
+  } finally {
+    await srv.app.close();
+    srv.db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('直接对话运行中追加消息自动排队接力执行，不丢用户指令', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'am-chat-queue-'));
+  const mockBin = path.join(tmpDir, 'mock-slow-chat.mjs');
+  await fs.writeFile(
+    mockBin,
+    `#!/usr/bin/env node
+const prompt = process.argv[process.argv.length - 1] ?? '';
+const matches = [...prompt.matchAll(/QUEUE_TAG_\\d+/g)];
+const lastTag = matches[matches.length - 1]?.[0] ?? 'UNKNOWN';
+setTimeout(() => {
+  console.log('已收到并完成：' + lastTag);
+}, 220);
+`,
+    { mode: 0o755 },
+  );
+
+  const srv = await createServer({ dataDir: tmpDir, enableScheduler: false });
+  try {
+    const agentRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/agents',
+      payload: {
+        name: 'QueueBot',
+        slug: 'queue-bot',
+        protocol: 'cli',
+        command: process.execPath,
+        args: [mockBin, '{{prompt}}'],
+        promptMode: 'arg',
+        outputParser: 'plain_text',
+        capabilities: {
+          summary: '对话响应',
+          strengths: ['问答'],
+          canEditFiles: false,
+          canRunCommands: false,
+          speedTier: 'fast',
+        },
+      },
+    });
+    const agentId = agentRes.json().agent.id as string;
+
+    const roomRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/rooms',
+      payload: {
+        title: '排队接力对话测试',
+        objective: '测试对话排队不丢消息',
+        workspaceDir: '',
+        memberIds: [agentId],
+        autoStartNegotiation: false,
+      },
+    });
+    const roomId = roomRes.json().room.id as string;
+
+    // 连续发出两条 @点名消息，第 2 条会在第 1 条执行中到达并入队
+    const m1 = await srv.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/messages`,
+      payload: { content: '@queue-bot 请处理 QUEUE_TAG_1' },
+    });
+    assert.equal(m1.statusCode, 200);
+    await new Promise((r) => setTimeout(r, 40));
+
+    const m2 = await srv.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/messages`,
+      payload: { content: '@queue-bot 请接着处理 QUEUE_TAG_2' },
+    });
+    assert.equal(m2.statusCode, 200);
+
+    const deadline = Date.now() + 8_000;
+    let sawFirst = false;
+    let sawSecond = false;
+    while (Date.now() < deadline) {
+      const msgs = srv.db.listMessages(roomId);
+      sawFirst = msgs.some((m) => m.senderType === 'agent' && m.content.includes('QUEUE_TAG_1'));
+      sawSecond = msgs.some((m) => m.senderType === 'agent' && m.content.includes('QUEUE_TAG_2'));
+      if (sawFirst && sawSecond) break;
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    assert.equal(sawFirst, true, '第 1 条对话应完成回复');
+    assert.equal(sawSecond, true, '第 2 条排队对话应自动接力回复，不石沉大海');
+  } finally {
+    await srv.app.close();
+    srv.db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

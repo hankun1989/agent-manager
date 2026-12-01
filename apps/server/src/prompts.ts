@@ -227,7 +227,7 @@ export function buildNegotiationPlanPrompt(params: {
 
 【任务标题】${room.title}
 【任务需求】${room.objective}
-【工作目录】${room.workspaceDir || '（无代码目录）'}
+【工作目录】${room.workspaceDir || '（尚未绑定本地代码目录：在用户绑定目录前，所有步骤都将以只读安全模式运行；若本任务需要真实修改本地项目文件，请在 consensusNotes 中提醒用户拍板前点击「绑定工作目录」）'}
 ${snapshotSection}${skillsBlock}
 【本群成员清单（请严格使用下方精确的 agentId）】
 ${formatMemberDirectory(members)}
@@ -431,6 +431,8 @@ export function buildStepExecutionPrompt(params: {
   role?: RoleAssignment;
   step: WorkflowStep;
   plan: CollaborationPlan;
+  accessMode: 'read_only' | 'workspace_write';
+  requestedWrite?: boolean;
   priorArtifacts: ArtifactItem[];
   recentUserNotes: ChatMessage[];
   memories?: MemoryEntry[];
@@ -445,6 +447,8 @@ export function buildStepExecutionPrompt(params: {
     role,
     step,
     plan,
+    accessMode,
+    requestedWrite = false,
     priorArtifacts,
     recentUserNotes,
     memories = [],
@@ -455,11 +459,13 @@ export function buildStepExecutionPrompt(params: {
   } = params;
   const effectiveDir = room.worktreePath || room.workspaceDir;
   const writeInstruction =
-    role?.writeAccess === 'workspace_write' && agent.capabilities.canEditFiles && effectiveDir
+    accessMode === 'workspace_write' && effectiveDir
       ? `你可以在工作目录 \`${effectiveDir}\`${
           room.worktreeBranch ? `（独立 Git Worktree 分支 \`${room.worktreeBranch}\`，与主分支物理隔离）` : ''
         } 中直接读取、修改或创建必要文件并运行验证命令。`
-      : '本环节你的权限为**只读模式**，请勿修改本地文件，直接输出清晰、可执行的 Markdown 方案/代码/报告即可。';
+      : requestedWrite && !effectiveDir
+        ? '本环节原本规划为可写，但**当前任务群尚未绑定本地工作目录**，系统已自动降级为**只读安全模式**。请勿尝试越权修改本地文件，请直接输出完整、可直接应用的补丁/修改方案，并在结尾简要提示用户点击群顶部「绑定工作目录」后重跑即可自动落盘。'
+        : '本环节你的权限为**只读模式**，请勿修改本地文件，直接输出清晰、可执行的 Markdown 方案/代码/报告即可。';
 
   const artifactsText =
     priorArtifacts.length > 0
@@ -514,6 +520,8 @@ export function buildStepReviewPrompt(params: {
   reviewerRole?: RoleAssignment;
   step: WorkflowStep;
   assigneeName: string;
+  executionAccessMode: 'read_only' | 'workspace_write';
+  requestedWrite?: boolean;
   deliverableContent: string;
   gitDiffSummary?: string;
   skillsBlock?: string;
@@ -524,10 +532,19 @@ export function buildStepReviewPrompt(params: {
     reviewerRole,
     step,
     assigneeName,
+    executionAccessMode,
+    requestedWrite = false,
     deliverableContent,
     gitDiffSummary,
     skillsBlock = '',
   } = params;
+  const effectiveDir = room.worktreePath || room.workspaceDir;
+  const executionEnvNote =
+    executionAccessMode === 'workspace_write' && effectiveDir
+      ? `本环节系统已授予 ${assigneeName} **可写工作区权限**（目录：\`${effectiveDir}\`），应重点核对工作区真实改动、验证结果与预期交付物是否一致。`
+      : requestedWrite && !effectiveDir
+        ? `【重要环境事实】当前任务群**尚未绑定本地工作目录**，系统安全门禁已强制将 ${assigneeName} 限制在**只读模式**，因此其无法直接写入本地磁盘属于系统约束而非执行失职。请先评估其交付方案/补丁质量；若本步骤必须真实落盘并运行验证才能放行，再标记为 \`blocked\` 并在 \`mustFix\` 中明确写明「需先为本群绑定本地工作目录后再重跑落盘」。`
+        : `【重要环境事实】本环节系统以**只读模式**运行（不需要修改磁盘文件），请聚焦交付内容本身的完整性、准确性与可执行性进行审查，不要以“未改动本地文件”为由判为 \`blocked\`。`;
   const diffBlock = gitDiffSummary
     ? `\n【工作区真实 Git 代码变更快照（请与负责人的汇报交叉核对）】\n${gitDiffSummary}\n`
     : '';
@@ -537,6 +554,7 @@ export function buildStepReviewPrompt(params: {
 同事 **${assigneeName}** 刚刚提交了第 ${step.order} 步「${step.title}」。
 总任务目标：${room.objective}
 本环节预期交付物：${step.expectedDeliverable}
+${executionEnvNote}
 ${skillsBlock}
 【${assigneeName} 的交付说明】
 ${deliverableContent.slice(0, 5500)}

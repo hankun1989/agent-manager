@@ -54,8 +54,29 @@ export async function createRoomWorktree(
 
   const worktreesBase = path.join(dataDir, 'worktrees');
   await fs.mkdir(worktreesBase, { recursive: true });
-  const worktreePath = path.join(worktreesBase, roomId);
-  const worktreeBranch = `am/${roomId}`;
+
+  // 若房间曾创建过同名 Worktree 分支（如更换目录后切回），自动追加时间戳后缀避免分支名冲突
+  let suffix = '';
+  let worktreeBranch = `am/${roomId}`;
+  let worktreePath = path.join(worktreesBase, roomId);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const branchExists = await runGit(info.repoRoot, [
+      'show-ref',
+      '--verify',
+      '--quiet',
+      `refs/heads/${worktreeBranch}`,
+    ])
+      .then(() => true)
+      .catch(() => false);
+    const dirExists = await fs
+      .access(worktreePath)
+      .then(() => true)
+      .catch(() => false);
+    if (!branchExists && !dirExists) break;
+    suffix = `-${Date.now().toString(36).slice(-4)}${attempt > 0 ? attempt : ''}`;
+    worktreeBranch = `am/${roomId}${suffix}`;
+    worktreePath = path.join(worktreesBase, `${roomId}${suffix}`);
+  }
 
   await runGit(info.repoRoot, ['worktree', 'add', '-b', worktreeBranch, worktreePath, info.currentBranch]);
   return {

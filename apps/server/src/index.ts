@@ -878,6 +878,41 @@ export async function createServer(options?: {
     },
   );
 
+  app.patch<{ Params: { id: string }; Body: { workspaceDir?: string; useWorktree?: boolean } }>(
+    '/api/rooms/:id/workspace',
+    async (req, reply) => {
+      if (typeof req.body?.workspaceDir !== 'string') {
+        return reply.code(400).send({ error: '请提供有效的 workspaceDir 路径字符串（留空表示解绑）' });
+      }
+      try {
+        const room = await orchestrator.updateWorkspace(
+          req.params.id,
+          req.body.workspaceDir,
+          req.body.useWorktree,
+        );
+        return { ok: true, room };
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
+  app.post<{
+    Params: { id: string; stepId: string };
+    Body: { action: 'approve_anyway' | 'skip' | 'retry' };
+  }>('/api/rooms/:id/steps/:stepId/resolve', async (req, reply) => {
+    const action = req.body?.action;
+    if (action !== 'approve_anyway' && action !== 'skip' && action !== 'retry') {
+      return reply.code(400).send({ error: '无效的步骤处理动作，支持 approve_anyway / skip / retry' });
+    }
+    try {
+      const room = await orchestrator.resolveStep(req.params.id, req.params.stepId, action);
+      return { ok: true, room };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.patch<{ Params: { id: string }; Body: { plan: CollaborationPlan } }>(
     '/api/rooms/:id/plan',
     async (req, reply) => {

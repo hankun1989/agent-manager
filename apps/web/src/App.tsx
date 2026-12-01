@@ -17,12 +17,14 @@ import type {
   UsageSummary,
 } from '@am/shared';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   BarChart3,
   Brain,
   CalendarClock,
   Check,
+  CheckCircle2,
   Columns2,
   Copy,
   Database,
@@ -47,6 +49,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings2,
+  SkipForward,
   Sparkles,
   Sun,
   Trash2,
@@ -98,6 +101,9 @@ const SkillsModal = lazy(() =>
 );
 const UsageAnalyticsModal = lazy(() =>
   import('./components/UsageAnalyticsModal').then((m) => ({ default: m.UsageAnalyticsModal })),
+);
+const WorkspaceBindModal = lazy(() =>
+  import('./components/WorkspaceBindModal').then((m) => ({ default: m.WorkspaceBindModal })),
 );
 
 function fmtShortTokens(n: number): string {
@@ -241,6 +247,11 @@ export function App() {
   const [showRoutines, setShowRoutines] = useState(false);
   const [showSkills, setShowSkills] = useState(false);
   const [showUsageDashboard, setShowUsageDashboard] = useState(false);
+  const [workspaceModalState, setWorkspaceModalState] = useState<{
+    retryStepId?: string;
+    retryStepLabel?: string;
+  } | null>(null);
+  const [stepActionBusy, setStepActionBusy] = useState<string | null>(null);
   const [usageAnalytics, setUsageAnalytics] = useState<UsageAnalyticsResponse | null>(null);
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const [rightTab, setRightTab] = useState<'workflow' | 'artifacts' | 'git' | 'usage'>('workflow');
@@ -1280,6 +1291,67 @@ export function App() {
     return { added, removed };
   }, [selectedCheckpointDiff, gitStatus?.diffText]);
 
+  const recentWorkspaces = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const r of rooms) {
+      const dir = r.workspaceDir?.trim();
+      if (!dir || dir === '/' || seen.has(dir)) continue;
+      seen.add(dir);
+      out.push(dir);
+      if (out.length >= 6) break;
+    }
+    return out;
+  }, [rooms]);
+
+  const activeFailedStep = useMemo(() => {
+    if (!activeRoom || activeRoom.status !== 'paused' || !activeRoom.plan?.approved) return null;
+    return activeRoom.plan.steps.find((s) => s.status === 'failed') ?? null;
+  }, [activeRoom]);
+
+  const handleSaveWorkspace = async (
+    workspaceDir: string,
+    useWorktree: boolean,
+    autoRetryStep: boolean,
+  ) => {
+    if (!activeRoom) return;
+    const { room } = await api.updateRoomWorkspace(activeRoom.id, workspaceDir, useWorktree);
+    setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
+    void refreshSkills(false, room.worktreePath || room.workspaceDir || defaultWorkspaceDir);
+    if (rightTab === 'git') {
+      void refreshGit(room.id);
+    }
+    toast.success(
+      room.workspaceDir ? '工作目录已更新' : '已切回只读模式',
+      room.worktreeBranch
+        ? `已隔离分支 ${room.worktreeBranch}`
+        : room.workspaceDir || '本群不再直接写入本地磁盘',
+    );
+    if (autoRetryStep && workspaceModalState?.retryStepId && room.workspaceDir) {
+      await handleResolveStep(workspaceModalState.retryStepId, 'retry');
+    }
+  };
+
+  const handleResolveStep = async (stepId: string, action: 'approve_anyway' | 'skip' | 'retry') => {
+    if (!activeRoom) return;
+    setStepActionBusy(action);
+    try {
+      const { room } = await api.resolveRoomStep(activeRoom.id, stepId, action);
+      setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
+      if (action === 'approve_anyway') {
+        toast.success('已人工放行本步', '流水线正在继续推进后续环节');
+      } else if (action === 'skip') {
+        toast.info('已跳过本步', '流水线正在继续推进后续环节');
+      } else {
+        toast.info('正在重新执行本步', '已保留上次阻塞诊断与最新上下文');
+      }
+    } catch (err) {
+      toast.error('步骤操作失败', err instanceof Error ? err.message : String(err));
+    } finally {
+      setStepActionBusy(null);
+    }
+  };
+
   const handleCycleEffort = async () => {
     if (!activeRoom) return;
     const order: Array<ReasoningEffort | undefined> = [undefined, 'medium', 'high', 'xhigh'];
@@ -1837,16 +1909,28 @@ export function App() {
                     </span>
                   )}
                 </div>
-                {activeRoom.workspaceDir && activeRoom.workspaceDir !== '/' && (
-                  <div
-                    title={activeRoom.worktreePath || activeRoom.workspaceDir}
-                    className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] leading-tight text-am-muted"
+                {activeRoom.workspaceDir && activeRoom.workspaceDir !== '/' ? (
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceModalState({})}
+                    title={`${activeRoom.worktreePath || activeRoom.workspaceDir}（点击更换或解绑工作目录）`}
+                    className="am-no-drag mt-0.5 inline-flex max-w-full items-center gap-1 rounded-[6px] px-1 py-0.5 text-[11px] leading-tight text-am-muted transition-colors hover:bg-am-subtle hover:text-am-ink"
                   >
                     <FolderOpen className="h-2.5 w-2.5 shrink-0" />
                     <span className="truncate font-mono">
                       {middleTruncatePath(activeRoom.worktreePath || activeRoom.workspaceDir)}
                     </span>
-                  </div>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceModalState({})}
+                    title="当前未绑定本地代码目录（仅只读讨论）；点击一键绑定本机项目文件夹"
+                    className="am-no-drag mt-0.5 inline-flex items-center gap-1 rounded-[6px] border border-dashed border-am-border-strong px-1.5 py-0.5 text-[10.5px] leading-tight font-medium text-am-muted transition-colors hover:border-am-accent hover:bg-am-accent-soft hover:text-am-accent"
+                  >
+                    <FolderOpen className="h-2.5 w-2.5 shrink-0" />
+                    <span>+ 绑定工作目录（当前只读）</span>
+                  </button>
                 )}
               </div>
 
@@ -1954,9 +2038,11 @@ export function App() {
                         liveNowMs={isStreaming ? nowMs : undefined}
                         isLatestPendingPlan={isLatestPendingPlan}
                         latestRoomPlan={isLatestPendingPlan ? activeRoom.plan : undefined}
+                        workspaceDir={activeRoom.worktreePath || activeRoom.workspaceDir}
                         actionBusy={actionBusy}
                         onApprovePlan={handleApprovePlan}
                         onRenegotiate={handleRenegotiate}
+                        onOpenBindWorkspace={() => setWorkspaceModalState({})}
                         onRespondPermission={handleRespondPermission}
                       />
                     );
@@ -2036,6 +2122,100 @@ export function App() {
             {/* 底部悬浮输入舱（与对话主阅读列严格对齐） */}
             <div className="px-5 pt-2 pb-4">
               <div className="mx-auto max-w-4xl">
+                {/* 步骤阻塞 / 失败暂停决策条（替代盲点「继续执行」死循环，一键绑定目录 / 重试 / 人工放行 / 跳过） */}
+                {activeFailedStep && (
+                  <div className="mb-2.5 overflow-hidden rounded-2xl border border-am-warn/35 bg-am-warn-soft/85 px-3.5 py-2.5 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold text-am-ink">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-am-warn" />
+                          <span>
+                            第 {activeFailedStep.order} 步「{activeFailedStep.title}」
+                            {activeFailedStep.blockedReason === 'missing_workspace'
+                              ? '因未绑定工作目录被降级只读而阻塞'
+                              : activeFailedStep.reviewVerdict === 'blocked'
+                                ? '被审查员标记为阻塞（blocked）'
+                                : activeFailedStep.reviewVerdict === 'request_changes'
+                                  ? '经返工后仍需修改'
+                                  : '执行暂停'}
+                          </span>
+                        </div>
+                        {(activeFailedStep.reviewMustFix?.[0] || activeFailedStep.reviewSummary) && (
+                          <p className="line-clamp-2 text-[11.5px] leading-relaxed text-am-soft">
+                            {activeFailedStep.reviewMustFix?.[0]
+                              ? `要点：${activeFailedStep.reviewMustFix.slice(0, 2).join('；')}`
+                              : activeFailedStep.reviewSummary}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {(!activeRoom.workspaceDir ||
+                          activeRoom.workspaceDir === '/' ||
+                          activeFailedStep.blockedReason === 'missing_workspace') && (
+                          <button
+                            type="button"
+                            disabled={Boolean(stepActionBusy)}
+                            onClick={() =>
+                              setWorkspaceModalState({
+                                retryStepId: activeFailedStep.id,
+                                retryStepLabel: `第 ${activeFailedStep.order} 步`,
+                              })
+                            }
+                            className="am-btn-sage inline-flex h-7 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-semibold disabled:opacity-45"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                            绑定目录并重跑
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={Boolean(stepActionBusy)}
+                          onClick={() => void handleResolveStep(activeFailedStep.id, 'retry')}
+                          className="am-pressable inline-flex h-7 items-center gap-1 rounded-[8px] border border-am-border-strong bg-am-surface px-2.5 text-[11.5px] font-medium text-am-ink hover:bg-am-subtle disabled:opacity-45"
+                        >
+                          {stepActionBusy === 'retry' ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="h-3 w-3" />
+                          )}
+                          带反馈重试
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(stepActionBusy)}
+                          onClick={() =>
+                            void handleResolveStep(activeFailedStep.id, 'approve_anyway')
+                          }
+                          title="确认本步产出已满足预期（或已手动处理），直接放行并推进下一步"
+                          className="am-pressable inline-flex h-7 items-center gap-1 rounded-[8px] border border-am-ok/35 bg-am-surface px-2.5 text-[11.5px] font-semibold text-am-ok hover:bg-am-ok-soft disabled:opacity-45"
+                        >
+                          {stepActionBusy === 'approve_anyway' ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3 w-3" />
+                          )}
+                          人工放行
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(stepActionBusy)}
+                          onClick={() => void handleResolveStep(activeFailedStep.id, 'skip')}
+                          title="跳过当前步骤，直接推进后续环节"
+                          className="am-pressable inline-flex h-7 items-center gap-1 rounded-[8px] px-2 text-[11.5px] font-medium text-am-muted hover:bg-am-surface hover:text-am-ink disabled:opacity-45"
+                        >
+                          {stepActionBusy === 'skip' ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <SkipForward className="h-3 w-3" />
+                          )}
+                          跳过
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* 轻量 @成员快捷点名行（单人 @ 点名时右侧自动浮现本条临时切模，不挤占下方发送栏） */}
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 px-0.5 text-[11px] text-am-muted">
                   <div className="flex flex-wrap items-center gap-1">
@@ -2565,6 +2745,15 @@ export function App() {
                         const isRun = s.status === 'running';
                         const isDone = s.status === 'done';
                         const isFail = s.status === 'failed';
+                        const isSkip = s.status === 'skipped';
+                        const failBadgeLabel =
+                          s.blockedReason === 'missing_workspace'
+                            ? '缺目录'
+                            : s.reviewVerdict === 'blocked'
+                              ? '阻塞'
+                              : s.reviewVerdict === 'request_changes'
+                                ? '待改'
+                                : '失败';
                         return (
                           <div key={s.id} className="relative pl-6 text-xs">
                             <span
@@ -2575,10 +2764,12 @@ export function App() {
                                     ? 'bg-am-ok-soft text-am-ok'
                                     : isFail
                                       ? 'bg-am-danger-soft text-am-danger'
-                                      : 'border border-am-border-strong bg-am-surface text-am-muted'
+                                      : isSkip
+                                        ? 'bg-am-subtle text-am-muted'
+                                        : 'border border-am-border-strong bg-am-surface text-am-muted'
                               }`}
                             >
-                              {isDone ? '✓' : isFail ? '!' : s.order}
+                              {isDone ? '✓' : isFail ? '!' : isSkip ? '–' : s.order}
                             </span>
 
                             <div className="flex items-start justify-between gap-2">
@@ -2588,7 +2779,9 @@ export function App() {
                                     ? 'font-semibold text-am-ink'
                                     : isDone
                                       ? 'font-medium text-am-ink'
-                                      : 'text-am-soft'
+                                      : isSkip
+                                        ? 'text-am-muted line-through'
+                                        : 'text-am-soft'
                                 }`}
                               >
                                 {s.title}
@@ -2601,7 +2794,12 @@ export function App() {
                               )}
                               {isFail && (
                                 <span className="shrink-0 rounded bg-am-danger-soft px-1.5 py-0.5 text-[10px] font-semibold text-am-danger">
-                                  失败
+                                  {failBadgeLabel}
+                                </span>
+                              )}
+                              {isSkip && (
+                                <span className="shrink-0 rounded bg-am-subtle px-1.5 py-0.5 text-[10px] font-medium text-am-muted">
+                                  已跳过
                                 </span>
                               )}
                             </div>
@@ -2612,6 +2810,11 @@ export function App() {
                                 <span>→ 审 {agentById.get(s.reviewerAgentId)?.name}</span>
                               )}
                             </div>
+                            {isFail && (s.reviewMustFix?.[0] || s.reviewSummary) && (
+                              <p className="mt-1 line-clamp-2 rounded-[7px] bg-am-danger-soft/60 px-2 py-1 text-[10.5px] leading-snug text-am-danger">
+                                {s.reviewMustFix?.[0] || s.reviewSummary}
+                              </p>
+                            )}
                           </div>
                         );
                       })}
@@ -2823,8 +3026,22 @@ export function App() {
               )}
 
               {!gitStatus || !gitStatus.isGitRepo ? (
-                <div className="rounded-2xl border border-dashed border-am-border-strong bg-am-surface/60 p-4 text-center text-am-muted">
-                  当前任务群未绑定 Git 代码仓库
+                <div className="space-y-2.5 rounded-2xl border border-dashed border-am-border-strong bg-am-surface/60 p-4 text-center text-am-muted">
+                  <div>
+                    {activeRoom.workspaceDir && activeRoom.workspaceDir !== '/'
+                      ? '当前绑定的工作目录不是 Git 仓库'
+                      : '当前任务群尚未绑定本地工作目录'}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceModalState({})}
+                    className="am-pressable inline-flex items-center gap-1.5 rounded-[9px] border border-am-border-strong bg-am-surface px-3 py-1.5 text-[11.5px] font-medium text-am-ink hover:bg-am-subtle"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 text-am-accent" />
+                    {activeRoom.workspaceDir && activeRoom.workspaceDir !== '/'
+                      ? '更换工作目录'
+                      : '绑定本地工作目录'}
+                  </button>
                 </div>
               ) : (
                 <>
@@ -3052,9 +3269,19 @@ export function App() {
             agents={agents}
             skills={skills}
             defaultWorkspaceDir={defaultWorkspaceDir}
+            recentWorkspaces={recentWorkspaces}
             onOpenSkillsModal={() => setShowSkills(true)}
             onClose={() => setShowCreateRoom(false)}
             onCreate={handleCreateRoom}
+          />
+        )}
+        {workspaceModalState && activeRoom && (
+          <WorkspaceBindModal
+            room={activeRoom}
+            recentWorkspaces={recentWorkspaces}
+            retryStepLabel={workspaceModalState.retryStepLabel}
+            onClose={() => setWorkspaceModalState(null)}
+            onSave={handleSaveWorkspace}
           />
         )}
         {showSkills && (
