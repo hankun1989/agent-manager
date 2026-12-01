@@ -126,7 +126,7 @@ export function SkillPickerPopover({
         type="button"
         onClick={() => setOpen((v) => !v)}
         title="为本任务群挂载跨 CLI 专业技能（Skills SOP），或在输入框插入 $skill 点名调用"
-        className={`am-pressable flex h-7 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-medium ${
+        className={`am-pressable flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[8px] px-2 text-[11.5px] font-medium @[580px]/composer:px-2.5 ${
           activeCount > 0
             ? 'bg-am-accent-soft text-am-accent hover:opacity-90'
             : 'bg-am-subtle text-am-soft hover:bg-am-hover hover:text-am-ink'

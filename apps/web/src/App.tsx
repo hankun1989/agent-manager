@@ -2036,7 +2036,7 @@ export function App() {
             {/* 底部悬浮输入舱（与对话主阅读列严格对齐） */}
             <div className="px-5 pt-2 pb-4">
               <div className="mx-auto max-w-4xl">
-                {/* 轻量 @成员快捷点名行 */}
+                {/* 轻量 @成员快捷点名行（单人 @ 点名时右侧自动浮现本条临时切模，不挤占下方发送栏） */}
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 px-0.5 text-[11px] text-am-muted">
                   <div className="flex flex-wrap items-center gap-1">
                     {activeMembers.map((m) => (
@@ -2081,6 +2081,29 @@ export function App() {
                         : '进退群'}
                     </button>
                   </div>
+
+                  {singleMentionedMember && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-[10.5px] text-am-muted">
+                        单条 @{singleMentionedMember.slug}:
+                      </span>
+                      <ModelPicker
+                        agentId={singleMentionedMember.id}
+                        value={tempMessageModel}
+                        inheritLabel={
+                          activeRoom.memberModelChoices?.[singleMentionedMember.id]?.modelId
+                            ? `本群 (${activeRoom.memberModelChoices[singleMentionedMember.id].modelId})`
+                            : singleMentionedMember.defaultModel
+                              ? `默认 (${singleMentionedMember.defaultModel})`
+                              : '跟随默认'
+                        }
+                        variant="compact"
+                        align="right"
+                        placement="up"
+                        onChange={(nextModel) => setTempMessageModel(nextModel)}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {/* 展开态抽屉：群成员进退管理条 */}
@@ -2186,9 +2209,9 @@ export function App() {
                   </div>
                 )}
 
-                {/* 一体式悬浮输入舱 */}
+                {/* 一体式悬浮输入舱（@container/composer 驱动单行自适应底栏，发送钮恒定锚定右下角绝不掉行） */}
                 <div
-                  className={`am-prism-composer-wrap ${
+                  className={`am-prism-composer-wrap @container/composer ${
                     hasLiveWork ? 'am-prism-composer-active' : ''
                   }`}
                 >
@@ -2226,35 +2249,35 @@ export function App() {
                       className="w-full resize-none bg-transparent px-0.5 py-1 text-[14px] leading-relaxed text-am-ink placeholder-am-muted focus:outline-none"
                     />
 
-                    {/* 输入舱底栏：左侧无框附件工具 + 状态胶囊 · 右侧等宽遥测 + 实体发送钮 */}
-                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-am-border pt-2">
-                      <div className="flex flex-wrap items-center gap-1">
+                    {/* 输入舱单行底栏：左侧无框附件图标 + 渐进展开状态胶囊 · 右侧遥测与发送钮恒定不换行锚定右下角 */}
+                    <div className="mt-1 flex items-center justify-between gap-2 border-t border-am-border pt-2">
+                      <div className="flex min-w-0 items-center gap-1">
                         <button
                           type="button"
                           onClick={() => filePickerRef.current?.click()}
-                          className="am-pressable flex h-7 items-center rounded-[8px] px-2 text-[12px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
+                          className="am-pressable flex h-7 shrink-0 items-center rounded-[8px] px-1.5 text-[11.5px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink @[720px]/composer:px-2"
                           title="选择文件、照片或 Excel/CSV 表格（支持拖放或 Cmd+V 粘贴截图）"
                         >
                           <Paperclip className="h-3.5 w-3.5 shrink-0 text-am-muted" />
-                          <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[580px]/center:ml-1 @[580px]/center:grid-cols-[1fr] @[580px]/center:opacity-100">
+                          <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[720px]/composer:ml-1 @[720px]/composer:grid-cols-[1fr] @[720px]/composer:opacity-100">
                             <span className="overflow-hidden whitespace-nowrap">文件</span>
                           </span>
                         </button>
                         <button
                           type="button"
                           onClick={() => void handlePickNativeFolderRef()}
-                          className="am-pressable flex h-7 items-center rounded-[8px] px-2 text-[12px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
+                          className="am-pressable flex h-7 shrink-0 items-center rounded-[8px] px-1.5 text-[11.5px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink @[720px]/composer:px-2"
                           title="拖入或选择整个文件夹"
                         >
                           <FolderPlus className="h-3.5 w-3.5 shrink-0 text-am-muted" />
-                          <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[580px]/center:ml-1 @[580px]/center:grid-cols-[1fr] @[580px]/center:opacity-100">
+                          <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[720px]/composer:ml-1 @[720px]/composer:grid-cols-[1fr] @[720px]/composer:opacity-100">
                             <span className="overflow-hidden whitespace-nowrap">文件夹</span>
                           </span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setShowPathBar((v) => !v)}
-                          className={`am-pressable flex h-7 items-center rounded-[8px] px-2 text-[12px] font-medium ${
+                          className={`am-pressable flex h-7 shrink-0 items-center rounded-[8px] px-1.5 text-[11.5px] font-medium @[720px]/composer:px-2 ${
                             showPathBar
                               ? 'bg-am-ok-soft text-am-ok'
                               : 'text-am-soft hover:bg-am-subtle hover:text-am-ink'
@@ -2262,29 +2285,34 @@ export function App() {
                           title="零拷贝引用本机绝对路径"
                         >
                           <Link2 className="h-3.5 w-3.5 shrink-0" />
-                          <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[580px]/center:ml-1 @[580px]/center:grid-cols-[1fr] @[580px]/center:opacity-100">
+                          <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[720px]/composer:ml-1 @[720px]/composer:grid-cols-[1fr] @[720px]/composer:opacity-100">
                             <span className="overflow-hidden whitespace-nowrap">路径</span>
                           </span>
                         </button>
 
-                        <span className="mx-0.5 h-3.5 w-px bg-am-border-strong" />
+                        <span className="mx-0.5 h-3.5 w-px shrink-0 bg-am-border-strong" />
 
-                        {/* 推理强度切换 */}
+                        {/* 推理强度切换（中窄宽自动收折「推理 ·」前缀，保持一排齐整） */}
                         <button
                           type="button"
                           onClick={() => void handleCycleEffort()}
                           title="点击切换本任务群执行阶段的推理深度档位"
-                          className="am-pressable flex h-7 items-center gap-1 rounded-[8px] bg-am-subtle px-2.5 text-[11.5px] font-medium text-am-soft hover:bg-am-hover hover:text-am-ink"
+                          className="am-pressable flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[8px] bg-am-subtle px-2 text-[11.5px] font-medium text-am-soft hover:bg-am-hover hover:text-am-ink @[580px]/composer:px-2.5"
                         >
-                          <Sparkles className="h-3 w-3 text-am-accent" />
-                          <span>
-                            {activeRoom.executionEffort === 'xhigh'
-                              ? '推理 · 极高'
-                              : activeRoom.executionEffort === 'high'
-                                ? '推理 · 高'
-                                : activeRoom.executionEffort === 'medium'
-                                  ? '推理 · 标准'
-                                  : '推理 · 自适应'}
+                          <Sparkles className="h-3 w-3 shrink-0 text-am-accent" />
+                          <span className="inline-flex items-center">
+                            <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[580px]/composer:grid-cols-[1fr] @[580px]/composer:opacity-100">
+                              <span className="overflow-hidden whitespace-nowrap">推理 ·&nbsp;</span>
+                            </span>
+                            <span>
+                              {activeRoom.executionEffort === 'xhigh'
+                                ? '极高'
+                                : activeRoom.executionEffort === 'high'
+                                  ? '高'
+                                  : activeRoom.executionEffort === 'medium'
+                                    ? '标准'
+                                    : '自适应'}
+                            </span>
                           </span>
                         </button>
 
@@ -2297,15 +2325,18 @@ export function App() {
                               ? '已开启共享记忆互通：自动读写项目 docs/memory/STATE.md 与 Codex / Antigravity / T3 Code 互通（点击切换为不同步）'
                               : '不同步记忆（无痕模式）：不读写长期记忆，并禁止成员改动 docs/memory/STATE.md（点击恢复同步）'
                           }
-                          className={`am-pressable flex h-7 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-medium ${
+                          className={`am-pressable flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[8px] px-2 text-[11.5px] font-medium @[580px]/composer:px-2.5 ${
                             activeRoom.syncMemory !== false
                               ? 'bg-am-ok-soft text-am-ok hover:opacity-90'
                               : 'bg-am-subtle text-am-muted hover:bg-am-hover hover:text-am-ink'
                           }`}
                         >
-                          <Brain className="h-3 w-3" />
-                          <span>
-                            {activeRoom.syncMemory !== false ? '记忆 · 同步' : '记忆 · 不同步'}
+                          <Brain className="h-3 w-3 shrink-0" />
+                          <span className="inline-flex items-center">
+                            <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[580px]/composer:grid-cols-[1fr] @[580px]/composer:opacity-100">
+                              <span className="overflow-hidden whitespace-nowrap">记忆 ·&nbsp;</span>
+                            </span>
+                            <span>{activeRoom.syncMemory !== false ? '同步' : '不同步'}</span>
                           </span>
                         </button>
 
@@ -2317,47 +2348,24 @@ export function App() {
                           onInsertInlineSkill={insertSkillMention}
                           onOpenManageModal={() => setShowSkills(true)}
                         />
-
-                        {/* 单条消息 @成员 临时模型覆盖 */}
-                        {singleMentionedMember && (
-                          <div className="flex items-center gap-1 pl-1">
-                            <span className="font-mono text-[11px] text-am-muted">
-                              @{singleMentionedMember.slug}:
-                            </span>
-                            <ModelPicker
-                              agentId={singleMentionedMember.id}
-                              value={tempMessageModel}
-                              inheritLabel={
-                                activeRoom.memberModelChoices?.[singleMentionedMember.id]?.modelId
-                                  ? `本群 (${activeRoom.memberModelChoices[singleMentionedMember.id].modelId})`
-                                  : singleMentionedMember.defaultModel
-                                    ? `默认 (${singleMentionedMember.defaultModel})`
-                                    : '跟随默认'
-                              }
-                              variant="compact"
-                              placement="up"
-                              onChange={(nextModel) => setTempMessageModel(nextModel)}
-                            />
-                          </div>
-                        )}
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        {/* 宽屏显示完整等宽指标，窄屏自动收敛为单枚看板入口按钮 */}
-                        <div className="group relative flex items-center">
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {/* 宽屏平滑展开完整等宽指标，中窄屏自动收敛为单枚 Token 指标（悬停随时查看 4 项完整速览） */}
+                        <div className="group relative hidden items-center @[420px]/composer:flex">
                           <button
                             type="button"
                             onClick={() => setShowUsageDashboard(true)}
                             title="打开用量洞察看板 (⌘U)"
                             className="am-tabular flex h-7 items-center rounded-[8px] px-2 text-[11px] font-medium text-am-muted transition-colors duration-150 hover:bg-am-subtle hover:text-am-ink"
                           >
-                            <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[660px]/center:mr-2 @[660px]/center:grid-cols-[1fr] @[660px]/center:opacity-100">
+                            <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[760px]/composer:mr-2 @[760px]/composer:grid-cols-[1fr] @[760px]/composer:opacity-100">
                               <span className="inline-flex items-center gap-1 overflow-hidden whitespace-nowrap">
                                 <Zap className="h-3 w-3 shrink-0 text-am-accent" />
                                 {telemetryMetrics.tps}/s
                               </span>
                             </span>
-                            <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[660px]/center:mr-2 @[660px]/center:grid-cols-[1fr] @[660px]/center:opacity-100">
+                            <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[760px]/composer:mr-2 @[760px]/composer:grid-cols-[1fr] @[760px]/composer:opacity-100">
                               <span className="inline-flex items-center gap-1 overflow-hidden whitespace-nowrap">
                                 <Database className="h-3 w-3 shrink-0 text-am-ok" />
                                 {telemetryMetrics.cachePct}%
@@ -2412,7 +2420,7 @@ export function App() {
                             disabled={
                               sending || (!inputText.trim() && pendingAttachments.length === 0)
                             }
-                            className="am-pressable h-9 rounded-[10px] border border-am-accent/30 bg-am-accent-soft px-3 text-xs font-semibold text-am-accent hover:opacity-90 disabled:opacity-40"
+                            className="am-pressable h-8 whitespace-nowrap rounded-[9px] border border-am-accent/30 bg-am-accent-soft px-2.5 text-[11.5px] font-semibold text-am-accent hover:opacity-90 disabled:opacity-40"
                           >
                             按意见重议
                           </button>
@@ -2425,11 +2433,11 @@ export function App() {
                             sending || (!inputText.trim() && pendingAttachments.length === 0)
                           }
                           title={`发送消息（${isMac ? '⌘+Enter' : 'Ctrl+Enter'}）`}
-                          className="am-btn-primary flex h-9 items-center gap-1.5 rounded-[10px] px-3.5 text-[12.5px] font-semibold disabled:opacity-35"
+                          className="am-btn-primary flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3 text-[12px] font-semibold disabled:opacity-35"
                         >
                           <ArrowUp className="h-3.5 w-3.5" />
                           <span>{sending ? '发送中' : '发送'}</span>
-                          <span className="rounded bg-white/15 px-1 py-0.5 font-mono text-[10px] dark:bg-black/10">
+                          <span className="hidden rounded bg-white/15 px-1 py-0.5 font-mono text-[10px] @[460px]/composer:inline dark:bg-black/10">
                             {isMac ? '⌘↩' : '⌃↩'}
                           </span>
                         </button>

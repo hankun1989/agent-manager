@@ -1,7 +1,7 @@
 ---
-last_updated_at: 2026-12-01T23:25:00+08:00
+last_updated_at: 2026-12-01T23:28:00+08:00
 last_updated_by: T3 Code (Antigravity)
-last_synced_commit: 7c49227
+last_synced_commit: e6de06e
 branch: main
 ---
 
@@ -30,8 +30,8 @@ branch: main
   - 默认与 T3 Code / Codex / Antigravity 互通唯一 `<gitRoot>/docs/memory/STATE.md`；关闭 `syncMemory: false` 时注入禁写指令并由 `withStateMdGuardWhenDisabled` 字节级无损保护 `STATE.md`。
 
 ## 最近变更摘要（滚动保留最新 5 条）
-- `7f18090`：升级纯净白（`#FFFFFF`）+ 跟随系统石墨深色（`#131417`）原生 macOS UI，并新增跨 CLI 零拷贝技能库（房间挂载与 `$skill` 动态 SOP 注入）
 - `bd637e8`：落地 Sonner 风格堆叠 `<Toaster>` 与原生 Sheet 确认框，修复技能浮层首帧跳闪并实现触发角锚点缩放、分层 `Esc` 关闭、居中路径缩略与无障碍减动效适配
 - `5c50923`：`buildAugmentedEnv` 合并 loopback 至 `NO_PROXY`/`no_proxy` 根治系统 SOCKS 代理下 ACP `Internal error`，透出 `error.data.details` 并修复握手失败子进程泄漏
 - `0f97629`：全三栏容器查询窄宽自适应、圆点胶囊 `0fr↔1fr` 连续折叠形变与 ACP 缓存读分桶归一化
-- 本次提交（2026-12-01 · T3 Code Antigravity）：补齐 Windows 10/11 全链路跨平台适配（`path.delimiter`、`.cmd` 无黑窗拉起、`taskkill` 进程树清理、`where` 探测、`junction` 技能软链、多分辨率 `icon.ico`），新增 `package-win.mjs` 免安装绿色版构建并在 GitHub 发布 `v0.2.0` macOS + Windows 双端 Release。
+- `e6de06e`：补齐 Windows 10/11 全链路跨平台适配与 `package-win.mjs` 免安装绿色版打包链路，生成多分辨率 `icon.ico` 与双端文档
+- 本次提交（2026-12-01 · T3 Code Antigravity）：引入 `@container/composer` 重构输入舱为恒定单行底栏（发送按钮 `h-8` 永久锚定右下角不掉行、附件文字/状态前缀/遥测分档平滑收展、单条 `@成员` 切模移至输入框上方快捷行），同步重打并更新本地 `/Applications/Agent Manager.app` 与 GitHub Release `v0.2.0` 双端包。
