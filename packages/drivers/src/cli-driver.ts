@@ -40,6 +40,26 @@ export function terminateProcessTree(
   killTimer.unref();
 }
 
+const DEFAULT_LOCAL_NO_PROXY = ['127.0.0.1', 'localhost', '::1'];
+
+/** 合并并去重 NO_PROXY 列表，确保本机回环地址始终直连（防止 macOS 系统 SOCKS 代理导致本地 ACP WebSocket 报缺 python-socks） */
+function mergeNoProxyList(...values: Array<string | undefined>): string {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of [...values, DEFAULT_LOCAL_NO_PROXY.join(',')]) {
+    if (!raw) continue;
+    for (const part of raw.split(',')) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(trimmed);
+    }
+  }
+  return result.join(',');
+}
+
 /** 构造带常见本机 CLI 目录的完整 PATH，并剥离外部宿主可能注入的私有凭据隔离变量 */
 export function buildAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
   const home = os.homedir();
@@ -58,12 +78,20 @@ export function buildAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.Pro
   if (typeof cleanBase.GEMINI_HOME === 'string' && cleanBase.GEMINI_HOME.includes('.t3/userdata')) {
     delete cleanBase.GEMINI_HOME;
   }
+  const mergedNoProxy = mergeNoProxyList(
+    cleanBase.NO_PROXY,
+    cleanBase.no_proxy,
+    extraEnv?.NO_PROXY,
+    extraEnv?.no_proxy,
+  );
   return {
     ...cleanBase,
     PATH: mergedPath,
     NO_COLOR: '1',
     TERM: 'dumb',
     ...(extraEnv ?? {}),
+    NO_PROXY: mergedNoProxy,
+    no_proxy: mergedNoProxy,
   };
 }
 

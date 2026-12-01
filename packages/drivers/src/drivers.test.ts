@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import type { AgentConfig } from '@am/shared';
 import {
+  buildAugmentedEnv,
   buildCliArgs,
   closeAcpSessionsByPrefix,
   discoverAgentModelCatalog,
@@ -493,4 +494,83 @@ test('runAcpDriver switches modelOverride on warm pooled session and restores in
     closeAcpSessionsByPrefix('room_model_switch:');
   }
 });
+
+test('buildAugmentedEnv always ensures loopback entries in NO_PROXY and no_proxy while preserving existing hosts', () => {
+  const prevUpper = process.env.NO_PROXY;
+  const prevLower = process.env.no_proxy;
+  try {
+    delete process.env.NO_PROXY;
+    delete process.env.no_proxy;
+
+    const envDefault = buildAugmentedEnv();
+    assert.equal(envDefault.NO_PROXY, '127.0.0.1,localhost,::1');
+    assert.equal(envDefault.no_proxy, '127.0.0.1,localhost,::1');
+
+    process.env.NO_PROXY = '*.internal.example, localhost ';
+    const envMerged = buildAugmentedEnv({ no_proxy: '10.0.0.0/8,127.0.0.1' });
+    assert.equal(envMerged.NO_PROXY, '*.internal.example,localhost,10.0.0.0/8,127.0.0.1,::1');
+    assert.equal(envMerged.no_proxy, envMerged.NO_PROXY);
+  } finally {
+    if (prevUpper === undefined) delete process.env.NO_PROXY;
+    else process.env.NO_PROXY = prevUpper;
+    if (prevLower === undefined) delete process.env.no_proxy;
+    else process.env.no_proxy = prevLower;
+  }
+});
+
+test('runAcpDriver surfaces JSON-RPC error.data.details instead of bare Internal error', async () => {
+  const mockErrAcpServer = `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\\n');
+      } else if (msg.method === 'session/new') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: {
+            code: -32603,
+            message: 'Internal error',
+            data: { details: 'connecting through a SOCKS proxy requires python-socks' }
+          }
+        }) + '\\n');
+      }
+    });
+  `;
+
+  const acpAgent: AgentConfig = {
+    id: 'agent_acp_err_detail',
+    name: 'MockACPErr',
+    slug: 'mock-acp-err',
+    protocol: 'acp',
+    command: process.execPath,
+    args: ['-e', mockErrAcpServer],
+    promptMode: 'acp',
+    outputParser: 'acp_rpc',
+    avatarColor: '#8b5cf6',
+    icon: 'ME',
+    capabilities: { summary: 'mock', strengths: [], canEditFiles: false, canRunCommands: false, speedTier: 'fast' },
+    enabled: true,
+    isBuiltin: false,
+    detected: true,
+    healthStatus: 'ok',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  await assert.rejects(
+    () =>
+      runAcpDriver({
+        agent: acpAgent,
+        prompt: 'ping',
+        cwd: '/tmp',
+        accessMode: 'read_only',
+      }),
+    /Internal error: connecting through a SOCKS proxy requires python-socks/,
+  );
+});
+
 

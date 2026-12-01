@@ -164,6 +164,26 @@ function refreshIdleTimer(entry: PooledAcpSession) {
   entry.idleTimer.unref();
 }
 
+/** 提取 ACP JSON-RPC 错误里的详细原因（如 data.details），避免界面只看到泛化的 Internal error */
+function formatAcpRpcError(err: NonNullable<JsonRpcMessage['error']>): string {
+  const base = err.message?.trim() || `ACP RPC 错误 (${err.code ?? 'unknown'})`;
+  let detail = '';
+  if (typeof err.data === 'string') {
+    detail = err.data.trim();
+  } else if (err.data && typeof err.data === 'object') {
+    const record = err.data as Record<string, unknown>;
+    if (typeof record.details === 'string') {
+      detail = record.details.trim();
+    } else if (typeof record.message === 'string') {
+      detail = record.message.trim();
+    }
+  }
+  if (detail && !base.includes(detail)) {
+    return `${base}: ${detail}`;
+  }
+  return base;
+}
+
 function sendJsonRpc(child: ChildProcess, payload: Record<string, unknown>) {
   if (child.killed || !child.stdin?.writable) return;
   child.stdin.write(`${JSON.stringify(payload)}\n`, 'utf8');
@@ -229,7 +249,7 @@ async function createPooledSession(
         if (waiter) {
           entry.pending.delete(Number(msg.id));
           if (msg.error) {
-            waiter.reject(new Error(msg.error.message || `ACP RPC 错误 (${msg.error.code})`));
+            waiter.reject(new Error(formatAcpRpcError(msg.error)));
           } else {
             waiter.resolve(msg.result ?? {});
           }
@@ -277,34 +297,39 @@ async function createPooledSession(
     );
   });
 
-  await sendRequest('initialize', {
-    protocolVersion: 1,
-    clientCapabilities: {
-      fs: { readTextFile: false, writeTextFile: false },
-      terminal: false,
-    },
-    clientInfo: { name: 'agent-manager', version: '0.2.0' },
-  });
+  try {
+    await sendRequest('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+      },
+      clientInfo: { name: 'agent-manager', version: '0.2.0' },
+    });
 
-  const sessionRes = await sendRequest('session/new', {
-    cwd: safeCwd,
-    mcpServers: [],
-  });
-  const sid = String(sessionRes.sessionId ?? '');
-  if (!sid) {
-    destroyPooledSession(entry);
-    throw new Error('ACP session/new 未返回有效的 sessionId');
+    const sessionRes = await sendRequest('session/new', {
+      cwd: safeCwd,
+      mcpServers: [],
+    });
+    const sid = String(sessionRes.sessionId ?? '');
+    if (!sid) {
+      throw new Error('ACP session/new 未返回有效的 sessionId');
+    }
+    const meta = parseAcpSessionMeta(sessionRes);
+    recordAcpSessionCatalog(agent.id, meta);
+    entry.sessionId = sid;
+    entry.initialModelId = meta.currentModelId;
+    entry.currentModelId = meta.currentModelId;
+    entry.modelConfigId = meta.modelConfigId;
+    entry.thoughtConfigId = meta.thoughtConfigId || 'thought_level';
+    entry.initialEffort = meta.currentEffort;
+    entry.currentEffort = meta.currentEffort;
+    return entry;
+  } catch (err) {
+    // 握手或建会话失败时必须立即回收子进程，避免残留孤儿 ACP 进程
+    destroyPooledSession(entry, err instanceof Error ? err : undefined);
+    throw err;
   }
-  const meta = parseAcpSessionMeta(sessionRes);
-  recordAcpSessionCatalog(agent.id, meta);
-  entry.sessionId = sid;
-  entry.initialModelId = meta.currentModelId;
-  entry.currentModelId = meta.currentModelId;
-  entry.modelConfigId = meta.modelConfigId;
-  entry.thoughtConfigId = meta.thoughtConfigId || 'thought_level';
-  entry.initialEffort = meta.currentEffort;
-  entry.currentEffort = meta.currentEffort;
-  return entry;
 }
 
 /**
