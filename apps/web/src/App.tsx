@@ -77,6 +77,7 @@ import { AttachmentList } from './components/AttachmentList';
 import { ChatMessageItem, formatElapsed } from './components/ChatMessageItem';
 import { ModelPicker } from './components/ModelPicker';
 import { SkillPickerPopover } from './components/SkillPickerPopover';
+import { confirmDialog, toast, Toaster } from './components/Toaster';
 import { UsageSummaryCard } from './components/UsageSummaryCard';
 
 // 按需懒加载管理与统计大盘弹窗，保持首屏主包极致轻快
@@ -103,6 +104,22 @@ function fmtShortTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(Math.round(n));
+}
+
+/** 居中缩略超长路径，同时保留起始目录与末尾仓库名（防止窄窗截断丢失项目名） */
+function middleTruncatePath(rawPath: string, maxLen = 52): string {
+  const homeNormalized = rawPath.replace(/^\/Users\/[^/]+/, '~');
+  if (homeNormalized.length <= maxLen) return homeNormalized;
+  const parts = homeNormalized.split('/').filter(Boolean);
+  if (parts.length >= 3) {
+    const prefix = homeNormalized.startsWith('~') ? `~/${parts[1]}` : `/${parts[0]}`;
+    const tail = parts.slice(-2).join('/');
+    const candidate = `${prefix}/…/${tail}`;
+    if (candidate.length <= maxLen + 6) return candidate;
+  }
+  const headLen = Math.max(12, Math.floor((maxLen - 1) * 0.42));
+  const tailLen = Math.max(14, maxLen - headLen - 1);
+  return `${homeNormalized.slice(0, headLen)}…${homeNormalized.slice(-tailLen)}`;
 }
 
 const STATUS_META: Record<RoomStatus, { label: string; dot: string; badge: string }> = {
@@ -829,8 +846,9 @@ export function App() {
   const handleToggleRoomMember = async (agentId: string, renegotiate = false) => {
     if (!activeRoom || memberBusyId) return;
     const inRoom = activeRoom.memberIds.includes(agentId);
+    const agentName = agentById.get(agentId)?.name ?? '成员';
     if (inRoom && activeRoom.memberIds.length <= 1) {
-      window.alert('当前任务群至少需要保留 1 位 CLI 成员哦～如果要换人，请先把新成员点进来，再移出旧成员。');
+      toast.warn('至少需保留 1 位在群成员', '如需换人，请先点击拉入新成员，再移出当前成员。');
       return;
     }
     const nextMemberIds = inRoom
@@ -841,8 +859,9 @@ export function App() {
     try {
       const { room } = await api.updateRoomMembers(activeRoom.id, nextMemberIds, renegotiate);
       setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
+      toast.info(inRoom ? `已将「${agentName}」移出本群` : `已邀请「${agentName}」入群`);
     } catch (err) {
-      window.alert(`调整群成员失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error('调整群成员失败', err instanceof Error ? err.message : String(err));
     } finally {
       setMemberBusyId(null);
     }
@@ -855,7 +874,14 @@ export function App() {
   };
 
   const handleDeleteRoom = async (roomId: string) => {
-    if (!window.confirm('确认删除这个任务群及其聊天记录吗？')) return;
+    const target = rooms.find((r) => r.id === roomId);
+    const ok = await confirmDialog({
+      title: target ? `删除协作房间「${target.title}」？` : '确认删除此协作房间？',
+      description: '将移除该房间的聊天与产物记录，所绑定的本机代码目录文件不受任何影响。',
+      confirmLabel: '确认删除',
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
       await api.deleteRoom(roomId);
       setRooms((prev) => {
@@ -865,8 +891,9 @@ export function App() {
         }
         return next;
       });
+      toast.success('已删除协作房间', target?.title);
     } catch (err) {
-      window.alert(`删除失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error('删除失败', err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -920,22 +947,26 @@ export function App() {
 
   const handleRollbackCheckpoint = async (cp: RoomCheckpoint) => {
     if (!activeRoom) return;
-    if (
-      !window.confirm(
-        `确认将工作区回滚至「${cp.label}」吗？（系统会先自动保存一份回滚前备份快照，绝不丢失现有改动）`,
-      )
-    ) {
-      return;
-    }
+    const ok = await confirmDialog({
+      title: `无损回滚至「${cp.label}」？`,
+      description: '系统会先自动保存一份回滚前备份快照，现有工作区改动绝不丢失。',
+      confirmLabel: '确认无损回滚',
+      tone: 'warn',
+    });
+    if (!ok) return;
     setGitLoading(true);
     setGitNotice(null);
     try {
       const res = await api.rollbackCheckpoint(activeRoom.id, cp.id);
-      setGitNotice(`已无损回滚至「${cp.label}」（恢复 ${res.restoredFilesCount} 个文件，已存自动备份）`);
+      const msg = `已无损回滚至「${cp.label}」（恢复 ${res.restoredFilesCount} 个文件，已存自动备份）`;
+      setGitNotice(msg);
+      toast.success('工作区已无损回滚', `恢复 ${res.restoredFilesCount} 个文件，已生成回滚前快照`);
       setSelectedCheckpointDiff(null);
       await refreshGit(activeRoom.id);
     } catch (err) {
-      setGitNotice(`回滚失败：${err instanceof Error ? err.message : String(err)}`);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setGitNotice(`回滚失败：${errMsg}`);
+      toast.error('检查点回滚失败', errMsg);
     } finally {
       setGitLoading(false);
     }
@@ -948,9 +979,12 @@ export function App() {
     try {
       const res = await api.mergeRoomGit(activeRoom.id);
       setGitNotice(res.message);
+      toast.success('已合并回主分支', res.message);
       await refreshGit(activeRoom.id);
     } catch (err) {
-      setGitNotice(`合并失败：${err instanceof Error ? err.message : String(err)}`);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setGitNotice(`合并失败：${errMsg}`);
+      toast.error('Worktree 合并失败', errMsg);
     } finally {
       setGitLoading(false);
     }
@@ -980,8 +1014,13 @@ export function App() {
         [agentId]: nextPatch,
       });
       setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
+      const agentName = agentById.get(agentId)?.name ?? '成员';
+      toast.info(
+        `已更新 ${agentName} 本群模型`,
+        nextModel?.trim() ? `固定使用 ${nextModel.trim()}` : '已恢复跟随默认模型',
+      );
     } catch (err) {
-      window.alert(`更新本群成员模型失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error('更新本群成员模型失败', err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -991,22 +1030,31 @@ export function App() {
     try {
       const { room } = await api.updateRoomMemorySync(activeRoom.id, next);
       setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
+      toast.info(
+        next ? '已开启三端记忆互通' : '已切换为不同步记忆（无痕模式）',
+        next
+          ? '本群将与 Codex / Antigravity / T3 共享 docs/memory/STATE.md'
+          : '本群不读写长期记忆，并保护 STATE.md 不被改动',
+      );
     } catch (err) {
-      window.alert(`切换记忆同步状态失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error('切换记忆同步状态失败', err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleToggleRoomSkill = async (skillId: string) => {
     if (!activeRoom) return;
     const current = activeRoom.skillIds ?? [];
-    const next = current.includes(skillId)
-      ? current.filter((id) => id !== skillId)
-      : [...current, skillId];
+    const enabling = !current.includes(skillId);
+    const next = enabling
+      ? [...current, skillId]
+      : current.filter((id) => id !== skillId);
     try {
       const { room } = await api.updateRoomSkills(activeRoom.id, next);
       setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
+      const skName = skills.find((s) => s.id === skillId)?.name ?? `$${skillId}`;
+      toast.info(enabling ? `已挂载技能「${skName}」` : `已取消挂载「${skName}」`);
     } catch (err) {
-      window.alert(`切换房间技能失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error('切换房间技能失败', err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -1143,6 +1191,7 @@ export function App() {
   const copyText = async (id: string, text: string) => {
     await navigator.clipboard.writeText(text);
     setCopiedId(id);
+    toast.success('已复制全文到剪贴板');
     setTimeout(() => setCopiedId(null), 1500);
   };
 
@@ -1273,7 +1322,7 @@ export function App() {
             type="button"
             onClick={() => togglePane('left')}
             title={`${showLeftPane ? '隐藏' : '弹出'}左栏：房间索引 (⌘B)`}
-            className={`rounded-[8px] p-1.5 transition ${
+            className={`rounded-[8px] p-1.5 transition-colors duration-150 ${
               showLeftPane
                 ? 'bg-am-surface text-am-ink shadow-2xs'
                 : 'text-am-muted hover:text-am-ink'
@@ -1285,7 +1334,7 @@ export function App() {
             type="button"
             onClick={() => togglePane('center')}
             title={`${showCenterPane ? '隐藏' : '弹出'}中栏：对话主画布 (⌘M)`}
-            className={`rounded-[8px] p-1.5 transition ${
+            className={`rounded-[8px] p-1.5 transition-colors duration-150 ${
               showCenterPane
                 ? 'bg-am-surface text-am-ink shadow-2xs'
                 : 'text-am-muted hover:text-am-ink'
@@ -1297,7 +1346,7 @@ export function App() {
             type="button"
             onClick={() => togglePane('right')}
             title={`${showRightPane ? '隐藏' : '弹出'}右栏：步骤 / 产物 / Git / 用量 (⌘J)`}
-            className={`rounded-[8px] p-1.5 transition ${
+            className={`rounded-[8px] p-1.5 transition-colors duration-150 ${
               showRightPane
                 ? 'bg-am-surface text-am-ink shadow-2xs'
                 : 'text-am-muted hover:text-am-ink'
@@ -1371,9 +1420,9 @@ export function App() {
                   return (
                     <div
                       key={room.id}
-                      className={`group relative flex min-h-11 items-center rounded-[9px] transition ${
+                      className={`group relative flex min-h-11 items-center rounded-[10px] transition-colors duration-150 ${
                         selected
-                          ? 'bg-am-selected text-am-ink before:absolute before:top-2 before:bottom-2 before:left-0 before:w-[2.5px] before:rounded-full before:bg-am-accent'
+                          ? 'bg-am-surface text-am-ink shadow-2xs ring-1 ring-am-border-strong dark:bg-am-selected'
                           : 'text-am-soft hover:bg-am-hover/70 hover:text-am-ink'
                       }`}
                     >
@@ -1384,29 +1433,30 @@ export function App() {
                         className="min-w-0 flex-1 px-3 py-2 text-left focus:outline-none"
                       >
                         <div
+                          title={room.title}
                           className={`truncate text-[13px] leading-[18px] ${
                             selected ? 'font-semibold text-am-ink' : 'font-medium'
                           }`}
                         >
                           {room.title}
                         </div>
-                        <div className="am-tabular mt-0.5 flex items-center gap-1.5 text-[11px] text-am-muted">
+                        <div className="am-tabular mt-0.5 flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px] text-am-muted">
                           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${st.dot}`} />
-                          <span>{st.label}</span>
+                          <span className="shrink-0 whitespace-nowrap">{st.label}</span>
                           {room.worktreeBranch && (
-                            <span className="rounded bg-am-ok-soft px-1 text-[9.5px] font-medium text-am-ok">
+                            <span className="shrink-0 whitespace-nowrap rounded bg-am-ok-soft px-1 text-[9.5px] font-medium text-am-ok">
                               WT
                             </span>
                           )}
-                          <span>·</span>
-                          <span>{room.memberIds.length} 人</span>
+                          <span className="shrink-0">·</span>
+                          <span className="shrink-0 whitespace-nowrap">{room.memberIds.length} 人</span>
                         </div>
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleDeleteRoom(room.id)}
                         title="删除此房间"
-                        className="mr-1.5 shrink-0 rounded-[7px] p-1.5 text-am-muted opacity-0 transition hover:bg-am-danger-soft hover:text-am-danger focus-visible:opacity-100 group-hover:opacity-100"
+                        className="mr-1.5 shrink-0 rounded-[7px] p-1.5 text-am-muted opacity-0 transition-opacity duration-150 hover:bg-am-danger-soft hover:text-am-danger focus-visible:opacity-100 group-hover:opacity-100"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1423,7 +1473,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowRegistry(true)}
-                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition hover:bg-am-surface hover:text-am-ink"
+                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
                 title="管理本机 CLI 成员"
               >
                 <Settings2 className="h-3 w-3 text-am-accent" />
@@ -1432,7 +1482,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowSkills(true)}
-                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition hover:bg-am-surface hover:text-am-ink"
+                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
                 title="跨 CLI 共享技能库（查看、挂载或安装 Skills）"
               >
                 <Wand2 className="h-3 w-3 text-am-accent" />
@@ -1441,7 +1491,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowMemories(true)}
-                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition hover:bg-am-surface hover:text-am-ink"
+                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
                 title="查看长期记忆本"
               >
                 <Brain className="h-3 w-3 text-am-soft" />
@@ -1450,7 +1500,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowRoutines(true)}
-                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition hover:bg-am-surface hover:text-am-ink"
+                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
                 title="定时例行任务"
               >
                 <CalendarClock className="h-3 w-3 text-am-ok" />
@@ -1529,7 +1579,7 @@ export function App() {
           className="group relative z-20 -mx-1 w-2 shrink-0 cursor-col-resize select-none"
         >
           <div
-            className={`mx-auto h-full w-0.5 transition ${
+            className={`mx-auto h-full w-0.5 transition-colors duration-150 ${
               resizingSide === 'left'
                 ? 'bg-am-accent'
                 : 'bg-transparent group-hover:bg-am-border-strong'
@@ -1612,7 +1662,7 @@ export function App() {
                     100% 本机 CLI / ACP 驱动 · 零付费 API
                   </div>
 
-                  <h1 className="am-font-editorial mt-4 text-[32px] leading-[42px] font-semibold tracking-tight text-am-ink sm:text-[36px] sm:leading-[46px]">
+                  <h1 className="mt-4 text-[30px] leading-[40px] font-semibold tracking-[-0.025em] text-am-ink sm:text-[34px] sm:leading-[44px]">
                     把电脑里的好帮手，请到同一张书桌旁。
                   </h1>
                   <p className="mt-3 max-w-[58ch] text-[15px] leading-relaxed text-am-soft">
@@ -1781,10 +1831,13 @@ export function App() {
                   )}
                 </div>
                 {activeRoom.workspaceDir && activeRoom.workspaceDir !== '/' && (
-                  <div className="mt-0.5 flex items-center gap-1 text-[11px] leading-tight text-am-muted">
+                  <div
+                    title={activeRoom.worktreePath || activeRoom.workspaceDir}
+                    className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] leading-tight text-am-muted"
+                  >
                     <FolderOpen className="h-2.5 w-2.5 shrink-0" />
                     <span className="truncate font-mono">
-                      {activeRoom.worktreePath || activeRoom.workspaceDir}
+                      {middleTruncatePath(activeRoom.worktreePath || activeRoom.workspaceDir)}
                     </span>
                   </div>
                 )}
@@ -1797,7 +1850,7 @@ export function App() {
                     return (
                       <span
                         key={p.label}
-                        className={`rounded-[8px] px-2.5 py-0.5 transition ${
+                        className={`rounded-[8px] px-2.5 py-0.5 transition-colors duration-150 ${
                           active
                             ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
                             : 'text-am-muted'
@@ -1911,7 +1964,7 @@ export function App() {
                     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
                   }}
                   title="回到最新消息底部"
-                  className="absolute bottom-3 left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-am-border-strong bg-am-popover text-am-soft shadow-am-card transition hover:text-am-ink"
+                  className="am-pressable absolute bottom-3 left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-am-border-strong bg-am-popover text-am-soft shadow-am-card hover:text-am-ink"
                 >
                   <ArrowDown className="h-4 w-4" />
                 </button>
@@ -1978,7 +2031,7 @@ export function App() {
                     {activeMembers.map((m) => (
                       <div
                         key={m.id}
-                        className="group inline-flex items-center rounded-[8px] bg-am-subtle transition hover:bg-am-hover"
+                        className="group inline-flex items-center rounded-[8px] bg-am-subtle transition-colors duration-150 hover:bg-am-hover"
                       >
                         <button
                           type="button"
@@ -1994,7 +2047,7 @@ export function App() {
                             disabled={Boolean(memberBusyId)}
                             onClick={() => void handleToggleRoomMember(m.id)}
                             title={`将 ${m.name} 移出当前任务群`}
-                            className="rounded-r-[8px] px-1.5 py-0.5 text-am-muted transition hover:bg-am-danger-soft hover:text-am-danger disabled:opacity-40"
+                            className="rounded-r-[8px] px-1.5 py-0.5 text-am-muted transition-colors duration-150 hover:bg-am-danger-soft hover:text-am-danger disabled:opacity-40"
                           >
                             <X className="h-2.5 w-2.5" />
                           </button>
@@ -2279,7 +2332,7 @@ export function App() {
                             type="button"
                             onClick={() => setShowUsageDashboard(true)}
                             title="打开用量洞察看板 (⌘U)"
-                            className="am-tabular flex h-7 items-center gap-2 rounded-[8px] px-2 text-[11px] font-medium text-am-muted transition hover:bg-am-subtle hover:text-am-ink"
+                            className="am-tabular flex h-7 items-center gap-2 rounded-[8px] px-2 text-[11px] font-medium text-am-muted transition-colors duration-150 hover:bg-am-subtle hover:text-am-ink"
                           >
                             <span className="hidden items-center gap-1 xl:inline-flex">
                               <Zap className="h-3 w-3 text-am-accent" />
@@ -2379,7 +2432,7 @@ export function App() {
           className="group relative z-20 -mx-1 w-2 shrink-0 cursor-col-resize select-none"
         >
           <div
-            className={`mx-auto h-full w-0.5 transition ${
+            className={`mx-auto h-full w-0.5 transition-colors duration-150 ${
               resizingSide === 'right'
                 ? 'bg-am-accent'
                 : 'bg-transparent group-hover:bg-am-border-strong'
@@ -2406,7 +2459,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setRightTab('workflow')}
-              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition ${
+              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition-colors duration-150 ${
                 rightTab === 'workflow'
                   ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
                   : 'font-medium text-am-muted hover:text-am-ink'
@@ -2417,7 +2470,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setRightTab('artifacts')}
-              className={`am-tabular flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition ${
+              className={`am-tabular flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition-colors duration-150 ${
                 rightTab === 'artifacts'
                   ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
                   : 'font-medium text-am-muted hover:text-am-ink'
@@ -2428,7 +2481,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setRightTab('git')}
-              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition ${
+              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition-colors duration-150 ${
                 rightTab === 'git'
                   ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
                   : 'font-medium text-am-muted hover:text-am-ink'
@@ -2439,7 +2492,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setRightTab('usage')}
-              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition ${
+              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition-colors duration-150 ${
                 rightTab === 'usage'
                   ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
                   : 'font-medium text-am-muted hover:text-am-ink'
@@ -2577,7 +2630,7 @@ export function App() {
                               disabled={Boolean(memberBusyId)}
                               onClick={() => void handleToggleRoomMember(m.id)}
                               title={`将 ${m.name} 移出当前任务群`}
-                              className="rounded-[6px] p-1 text-am-muted opacity-0 transition hover:bg-am-danger-soft hover:text-am-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
+                              className="rounded-[6px] p-1 text-am-muted opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-am-danger-soft hover:text-am-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
                             >
                               <UserMinus className="h-3.5 w-3.5" />
                             </button>
@@ -2674,7 +2727,7 @@ export function App() {
                     key={a.id}
                     type="button"
                     onClick={() => setSelectedArtifact(a)}
-                    className="flex w-full items-start gap-2.5 px-3.5 py-3 text-left transition hover:bg-am-subtle"
+                    className="flex w-full items-start gap-2.5 px-3.5 py-3 text-left transition-colors duration-150 hover:bg-am-subtle"
                   >
                     <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-am-accent" />
                     <div className="min-w-0 flex-1">
@@ -2880,7 +2933,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowUsageDashboard(true)}
-                className="am-paper-card flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left text-xs transition hover:border-am-border-strong"
+                className="am-paper-card flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left text-xs transition-colors duration-150 hover:border-am-border-strong"
               >
                 <div>
                   <div className="font-bold text-am-ink">打开全屏用量洞察与活动看板</div>
@@ -2977,6 +3030,9 @@ export function App() {
           />
         )}
       </Suspense>
+
+      {/* 全局非阻塞 Sonner 堆叠轻提示与原生 Sheet 确认弹窗 */}
+      <Toaster />
     </div>
   );
 }

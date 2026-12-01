@@ -534,8 +534,13 @@ export function UsageAnalyticsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop p-4 backdrop-blur-xs">
-      <div className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-am-border-strong bg-am-canvas shadow-am-popover">
+    <div
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="am-modal-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop p-4 backdrop-blur-xs"
+    >
+      <div className="am-modal-panel-enter flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-am-border-strong bg-am-canvas shadow-am-popover">
         {/* 顶栏：标题 + CLI 过滤组 + 时间窗分段 + 刷新/关闭 */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-am-border bg-am-sidebar px-6 py-3.5">
           <div className="flex items-center gap-2.5">

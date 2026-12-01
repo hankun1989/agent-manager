@@ -34,6 +34,8 @@
   --am-inline-code-ink: #1e293b;
   --am-scrollbar: rgba(100, 110, 128, 0.24);
   --am-scrollbar-hover: rgba(100, 110, 128, 0.42);
+  --am-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --am-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 html.dark {
@@ -111,8 +113,19 @@ html.dark {
   ::selection {
     background-color: rgba(207, 89, 50, 0.22);
   }
+  input,
+  textarea {
+    caret-color: var(--am-accent);
+  }
   button:not(:disabled) {
     cursor: pointer;
+  }
+  button:focus-visible,
+  a:focus-visible,
+  select:focus-visible,
+  [role="button"]:focus-visible {
+    outline: 2px solid var(--am-accent);
+    outline-offset: 2px;
   }
   ::-webkit-scrollbar {
     width: 6px;
@@ -151,13 +164,13 @@ html.dark {
   background-color: #181a1f;
   color: #ffffff;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 1px 2px rgba(15, 23, 42, 0.12);
-  transition: transform 100ms ease, background-color 140ms ease, opacity 140ms ease;
+  transition: transform 140ms var(--am-ease-out), background-color 140ms var(--am-ease-out), opacity 140ms var(--am-ease-out);
 }
 .am-btn-primary:hover:not(:disabled) {
   background-color: #272a32;
 }
 .am-btn-primary:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
 }
 
 html.dark .am-btn-primary {
@@ -173,20 +186,20 @@ html.dark .am-btn-primary:hover:not(:disabled) {
   background: linear-gradient(180deg, #16865d 0%, #116e4c 100%);
   color: #ffffff;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 1px 2px rgba(15, 23, 42, 0.14);
-  transition: transform 100ms ease, filter 140ms ease, opacity 140ms ease;
+  transition: transform 140ms var(--am-ease-out), filter 140ms var(--am-ease-out), opacity 140ms var(--am-ease-out);
 }
 .am-btn-sage:hover:not(:disabled) {
   filter: brightness(1.06);
 }
 .am-btn-sage:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
 }
 
 .am-pressable {
-  transition: transform 100ms ease, background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: transform 140ms var(--am-ease-out), background-color 140ms var(--am-ease-out), border-color 140ms var(--am-ease-out), color 140ms var(--am-ease-out), opacity 140ms var(--am-ease-out);
 }
 .am-pressable:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
 }
 
 /* 欢迎工作台克制的顶部微光（纯静态 0 重绘） */
@@ -213,12 +226,22 @@ html.dark .am-studio-welcome {
   -webkit-app-region: no-drag;
 }
 
-/* 现代文档级 Markdown 排版（自适应纯白与深色模式） */
+/* 现代文档级 Markdown 排版（自适应纯白与深色模式，超长 URL / 路径自动折行不撑爆栏宽） */
 .am-markdown {
   font-size: 0.9375rem;
   line-height: 1.68;
   color: var(--am-ink);
   word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.am-markdown a {
+  color: var(--am-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+.am-markdown a:hover {
+  opacity: 0.85;
 }
 .am-markdown p {
   margin-bottom: 0.7rem;
@@ -289,10 +312,10 @@ html.dark .am-studio-welcome {
   color: var(--am-ink);
 }
 .am-markdown blockquote {
-  border-left: 2.5px solid var(--am-border-strong);
+  border: 1px solid var(--am-border);
   background: var(--am-subtle);
-  border-radius: 0 0.5rem 0.5rem 0;
-  padding: 0.45rem 0.85rem;
+  border-radius: 0.625rem;
+  padding: 0.5rem 0.85rem;
   color: var(--am-ink-soft);
   margin: 0.65rem 0;
 }
@@ -355,7 +378,31 @@ html.dark .am-prism-composer-wrap:focus-within {
 @keyframes am-popover-in {
   from {
     opacity: 0;
-    transform: scale(0.97) translateY(-2px);
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.am-popover-enter {
+  animation: am-popover-in 150ms var(--am-ease-out);
+}
+
+@keyframes am-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes am-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
   }
   to {
     opacity: 1;
@@ -363,14 +410,39 @@ html.dark .am-prism-composer-wrap:focus-within {
   }
 }
 
-.am-popover-enter {
-  animation: am-popover-in 130ms cubic-bezier(0.16, 1, 0.3, 1);
+.am-modal-backdrop-enter {
+  animation: am-backdrop-in 160ms ease-out;
+}
+
+.am-modal-panel-enter {
+  transform-origin: center;
+  animation: am-modal-in 200ms var(--am-ease-drawer);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .am-prism-composer-active::after,
-  .am-popover-enter {
+  .am-popover-enter,
+  .am-modal-backdrop-enter,
+  .am-modal-panel-enter {
     animation: none;
+  }
+  .am-toast-card,
+  .am-btn-primary,
+  .am-btn-sage,
+  .am-pressable {
+    transition: opacity 120ms linear !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --am-backdrop: rgba(15, 18, 24, 0.72);
+  }
+  html.dark {
+    --am-backdrop: rgba(0, 0, 0, 0.84);
+  }
+  .am-modal-backdrop-enter {
+    backdrop-filter: none !important;
   }
 }
 

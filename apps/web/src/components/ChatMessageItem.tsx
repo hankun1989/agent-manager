@@ -25,6 +25,7 @@ import remarkGfm from 'remark-gfm';
 import { AgentAvatar } from './AgentAvatar';
 import { AttachmentList } from './AttachmentList';
 import { PlanApprovalCard } from './PlanApprovalCard';
+import { toast } from './Toaster';
 import { UsageSummaryCard } from './UsageSummaryCard';
 
 export function formatElapsed(startedIso?: string, nowMs = Date.now()): string {
@@ -86,6 +87,7 @@ function StudioCodePre({ children }: { children?: ReactNode }) {
     if (!rawCode) return;
     await navigator.clipboard.writeText(rawCode);
     setCopied(true);
+    toast.success('已复制代码片段', lang ? `${lang} 代码已写入剪贴板` : undefined);
     setTimeout(() => setCopied(false), 1500);
   };
 
@@ -371,7 +373,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
             <button
               type="button"
               onClick={() => setIsThinkingOpen((v) => !v)}
-              className="inline-flex max-w-full items-center gap-1.5 rounded-[8px] px-2 py-1 -ml-2 text-left text-[12px] text-am-soft transition hover:bg-am-subtle hover:text-am-ink"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-[8px] px-2 py-1 -ml-2 text-left text-[12px] text-am-soft transition-colors duration-150 hover:bg-am-subtle hover:text-am-ink"
             >
               {isThinkingOpen ? (
                 <ChevronDown className="h-3.5 w-3.5 shrink-0 text-am-muted" />
@@ -400,6 +402,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                     onClick={() => {
                       void navigator.clipboard.writeText(msg.thinking ?? '');
                       setTraceCopied(true);
+                      toast.success('已复制思考轨迹');
                       setTimeout(() => setTraceCopied(false), 1500);
                     }}
                     className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-am-surface hover:text-am-ink"

@@ -94,7 +94,7 @@ export function PlanApprovalCard({
 
   return (
     <section
-      className={`my-3 overflow-hidden rounded-2xl transition ${
+      className={`my-3 overflow-hidden rounded-2xl transition-colors duration-150 ${
         isActionable
           ? 'am-paper-card border-am-border-strong'
           : 'border border-am-border bg-am-sidebar/65'
@@ -127,15 +127,15 @@ export function PlanApprovalCard({
               )}
             </div>
 
-            <h3 className="am-font-editorial mt-2 text-[19px] leading-[27px] font-semibold text-am-ink">
+            <h3 className="mt-2 text-[17.5px] leading-[25px] font-semibold tracking-[-0.015em] text-am-ink">
               {draft.summary}
             </h3>
             <p className="mt-1 text-[13px] leading-relaxed text-am-soft">{draft.rationale}</p>
             {draft.consensusNotes && (
-              <p className="mt-2 border-l-2 border-am-accent/65 pl-3 text-[12px] leading-relaxed text-am-soft">
+              <div className="mt-2.5 rounded-[10px] border border-am-border bg-am-subtle/65 px-3 py-2 text-[12px] leading-relaxed text-am-soft">
                 <span className="font-semibold text-am-ink">互评收敛：</span>
                 {draft.consensusNotes}
-              </p>
+              </div>
             )}
           </div>
 

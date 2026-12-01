@@ -15,6 +15,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api } from '../api';
+import { confirmDialog, toast } from './Toaster';
 
 interface Props {
   skills: SkillSummary[];
@@ -76,6 +77,14 @@ export function SkillsModal({
       );
     });
   }, [skills, sourceFilter, query]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   useEffect(() => {
     if (filtered.length > 0 && !filtered.some((s) => s.id === selectedId)) {
@@ -177,21 +186,31 @@ export function SkillsModal({
   };
 
   const handleDeleteAmSkill = async (sk: SkillSummary) => {
-    if (!window.confirm(`确定从 AM 技能库移除「${sk.name}」吗？（外部原目录文件不会被删除）`)) {
-      return;
-    }
+    const ok = await confirmDialog({
+      title: `从 AM 技能库移除「${sk.name}」？`,
+      description: '仅移除 AM 托管副本与软链，外部原目录文件不会被删除。',
+      confirmLabel: '确认移除',
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
       await api.deleteSkill(sk.id);
       await onRefresh(true);
       setNotice({ type: 'ok', text: `已移除 ${sk.name}` });
+      toast.success(`已移除技能「${sk.name}」`);
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : String(err) });
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop p-4 backdrop-blur-xs">
-      <div className="flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-am-border-strong bg-am-popover shadow-am-popover">
+    <div
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="am-modal-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop p-4 backdrop-blur-xs"
+    >
+      <div className="am-modal-panel-enter flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-am-border-strong bg-am-popover shadow-am-popover">
         {/* 顶栏 */}
         <div className="flex items-center justify-between border-b border-am-border bg-am-sidebar px-6 py-4">
           <div>

@@ -1,7 +1,7 @@
 ---
-last_updated_at: 2026-12-01T14:21:00+08:00
+last_updated_at: 2026-12-01T21:11:00+08:00
 last_updated_by: T3 Code (Antigravity)
-last_synced_commit: ee563ce
+last_synced_commit: 7f18090
 branch: main
 ---
 
@@ -17,7 +17,7 @@ branch: main
   - `apps/desktop/src/main.mjs` & `preload.cjs`：中文化原生菜单、`trafficLightPosition: { x: 15, y: 20 }` 对齐三栏统一 `56px`（`h-14`）顶栏、`nativeTheme` 深浅色窗口底色联动、启动随机 `AM_AUTH_TOKEN`、**点击红叉/`⌘W` 原生常驻隐藏免销毁**（Dock 秒开 0ms 免刷新）及 `window-state.json` 坐标尺寸记忆。
 - **纯净白 + 跟随系统深色双态 UI 体系（`index.css` + `App.tsx`）**：
   - 预绘制防闪脚本（`am.theme` 默认 `system` 跟随 `prefers-color-scheme`，支持顶栏一键切换 `跟随系统 / 浅色 / 深色`）。
-  - 浅色采用 `#FFFFFF` 纯白阅读画布 + `#F7F7F8` 浅瓷灰侧栏；深色采用 `#131417` 石墨画布 + `#0E0F12` 侧栏；去盒化对话流、文档契约级 `PlanApprovalCard`、右栏置顶串联步骤轴、Portal 零裁切浮层（`ModelPicker` / `SkillPickerPopover`）。
+  - 浅色采用 `#FFFFFF` 纯白阅读画布 + `#F7F7F8` 浅瓷灰侧栏；深色采用 `#131417` 石墨画布 + `#0E0F12` 侧栏；去盒化对话流、文档契约级 `PlanApprovalCard`、右栏置顶串联步骤轴、原点锚定缩放浮层（`ModelPicker` / `SkillPickerPopover`）及零依赖 Sonner 风格堆叠轻提示与原生 Sheet 确认弹窗（`Toaster.tsx`）。
 - **核心工程底座（P0 + P1 + P2）**：
   - **P0/P1**：独立进程组清理、不可变拍板合同、启动 `reconcileStaleRooms`、本机鉴权与路径防线、Git Worktree 隔离、第 1.5 轮交叉互评、无冲突只读步骤并行、真实 `git diff` 审查与自动返工闭环、`_seq` 游标回放。
   - **P2**：房间级 `AcpSessionPool` 与 Codex `exec resume` 续聊；高危操作交互式授权卡；零污染单步 Diff 与双向无损时光回滚。
@@ -30,8 +30,8 @@ branch: main
   - 默认与 T3 Code / Codex / Antigravity 互通唯一 `<gitRoot>/docs/memory/STATE.md`；关闭 `syncMemory: false` 时注入禁写指令并由 `withStateMdGuardWhenDisabled` 字节级无损保护 `STATE.md`。
 
 ## 最近变更摘要（滚动保留最新 5 条）
-- `f1ba4c2`：落地 5-Tab 用量洞察与 53 周热力图看板、一体式输入舱、代码块复制与 Checkpoint 同秒 racy-git 修复
 - `760ca96`：落地多 CLI/ACP 本机模型自动发现、三层 `<ModelPicker>` 与“首次商量分工、后续发言直接派单执行”工作流
 - `f63fed6`：实现 macOS 关闭窗口原生常驻隐藏免重载、窗口坐标尺寸记忆、首屏单趟合并注水与 `useLayoutEffect` 瞬时贴底滚动
 - `ee563ce`：原生打通 `<项目>/docs/memory/STATE.md` 跨工具共享记忆与可切换的「不同步记忆（无痕）」双保险开关
-- 本次提交：升级纯净白（`#FFFFFF`）+ 跟随系统石墨深色（`#131417`）原生 macOS 去盒化 UI，并新增跨 CLI 零拷贝技能库（自动聚合 `~/.agents` 与 `~/.codex` Skills、软链导入/新建、房间挂载与 `$skill` 动态 SOP 注入），打包更新 `/Applications/Agent Manager.app`。
+- `7f18090`：升级纯净白（`#FFFFFF`）+ 跟随系统石墨深色（`#131417`）原生 macOS UI，并新增跨 CLI 零拷贝技能库（房间挂载与 `$skill` 动态 SOP 注入）
+- 本次提交：安装 `emilkowalski/skills` 至四端共享目录，落地 Sonner 风格堆叠 `<Toaster>` 与原生 Sheet 确认框全面替代阻塞弹窗，修复技能浮层首帧跳闪并实现触发角锚点缩放、分层 `Esc` 关闭、居中路径缩略与无障碍减动效适配，打包更新 `/Applications/Agent Manager.app`。

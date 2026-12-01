@@ -1,8 +1,9 @@
 import type { AgentConfig, RoutineTask } from '@am/shared';
 import { CalendarClock, Play, Plus, Power, Trash2, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { AgentAvatar } from './AgentAvatar';
+import { toast } from './Toaster';
 
 interface Props {
   routines: RoutineTask[];
@@ -35,6 +36,14 @@ export function RoutinesModal({
   );
   const [runningId, setRunningId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const toggleMember = (id: string) => {
     setMemberIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -84,11 +93,17 @@ export function RoutinesModal({
   const handleDelete = async (id: string) => {
     await api.deleteRoutine(id);
     await onRefresh();
+    toast.info('已移除例行任务');
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop backdrop-blur-xs p-4">
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-am-border-strong bg-am-popover shadow-am-popover">
+    <div
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="am-modal-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop backdrop-blur-xs p-4"
+    >
+      <div className="am-modal-panel-enter flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-am-border-strong bg-am-popover shadow-am-popover">
         <div className="flex items-center justify-between border-b border-am-border bg-am-sidebar px-6 py-4">
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold text-am-ink">

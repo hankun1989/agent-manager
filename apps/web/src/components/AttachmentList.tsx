@@ -1,6 +1,6 @@
 import type { AttachmentItem } from '@am/shared';
 import { FileSpreadsheet, FileText, Folder, Image as ImageIcon, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { withAuthTokenUrl } from '../api';
 import { formatBytes } from '../attachments';
 
@@ -12,6 +12,18 @@ interface Props {
 
 export function AttachmentList({ items, onRemove, compact = false }: Props) {
   const [lightboxImg, setLightboxImg] = useState<AttachmentItem | null>(null);
+
+  useEffect(() => {
+    if (!lightboxImg) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setLightboxImg(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxImg]);
 
   if (items.length === 0) return null;
 
@@ -35,7 +47,7 @@ export function AttachmentList({ items, onRemove, compact = false }: Props) {
                   <img
                     src={withAuthTokenUrl(item.previewUrl)}
                     alt={item.name}
-                    className="h-full w-full object-cover transition group-hover:scale-105"
+                    className="h-full w-full object-cover transition-transform duration-150 group-hover:scale-105"
                   />
                 </button>
               ) : (
@@ -81,12 +93,14 @@ export function AttachmentList({ items, onRemove, compact = false }: Props) {
 
       {lightboxImg && lightboxImg.previewUrl && (
         <div
-          onClick={() => setLightboxImg(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop p-6 backdrop-blur-xs"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setLightboxImg(null);
+          }}
+          className="am-modal-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop p-6 backdrop-blur-xs"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative max-h-[90vh] max-w-4xl overflow-hidden rounded-2xl border border-am-border-strong bg-am-popover p-3 shadow-am-popover"
+            className="am-modal-panel-enter relative max-h-[90vh] max-w-4xl overflow-hidden rounded-2xl border border-am-border-strong bg-am-popover p-3 shadow-am-popover"
           >
             <div className="mb-2 flex items-center justify-between px-2 text-xs text-am-soft">
               <span className="truncate font-semibold text-am-ink">{lightboxImg.name}</span>

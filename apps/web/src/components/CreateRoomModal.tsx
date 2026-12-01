@@ -19,13 +19,14 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { processDataTransfer, processFileList } from '../attachments';
 import { AgentAvatar } from './AgentAvatar';
 import { AttachmentList } from './AttachmentList';
 import { ModelPicker } from './ModelPicker';
 import { SkillPickerPopover } from './SkillPickerPopover';
+import { toast } from './Toaster';
 
 interface Props {
   agents: AgentConfig[];
@@ -73,6 +74,14 @@ export function CreateRoomModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const handlePickDir = async () => {
     const picked = await window.amDesktop?.pickDirectory();
@@ -177,6 +186,7 @@ export function CreateRoomModal({
         autoStartNegotiation: true,
         attachments: attachments.length > 0 ? attachments : undefined,
       });
+      toast.success('协作群已创建', '成员正在就位准备开始讨论分工');
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -186,7 +196,12 @@ export function CreateRoomModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop backdrop-blur-xs p-4">
+    <div
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="am-modal-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop backdrop-blur-xs p-4"
+    >
       <div
         onDragEnter={(e) => {
           e.preventDefault();
@@ -199,7 +214,7 @@ export function CreateRoomModal({
           if (dragDepthRef.current === 0) setDragging(false);
         }}
         onDrop={(e) => void handleDrop(e)}
-        className="relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-am-border-strong bg-am-popover shadow-am-popover"
+        className="am-modal-panel-enter relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-am-border-strong bg-am-popover shadow-am-popover"
       >
         {dragging && (
           <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center border-2 border-dashed border-am-accent bg-am-surface/95">

@@ -23,14 +23,21 @@ export function SkillPickerPopover({
 }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [coords, setCoords] = useState<{ top: number; left: number; placeUp: boolean }>({
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    placeUp: boolean;
+    alignRight: boolean;
+  }>({
     top: 0,
     left: 0,
     placeUp: true,
+    alignRight: false,
   });
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
@@ -57,16 +64,18 @@ export function SkillPickerPopover({
     const btn = triggerRef.current;
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
-    const popW = 340;
+    const popW = Math.min(340, window.innerWidth - 16);
     const popH = 380;
     const margin = 8;
     const placeUp = rect.top > popH || window.innerHeight - rect.bottom < rect.top;
     const top = placeUp ? Math.max(margin, rect.top - 6) : rect.bottom + 6;
     let left = rect.left;
+    let alignRight = false;
     if (left + popW > window.innerWidth - margin) {
       left = Math.max(margin, window.innerWidth - popW - margin);
+      alignRight = true;
     }
-    setCoords({ top, left, placeUp });
+    setCoords({ top, left, placeUp, alignRight });
   }, []);
 
   useLayoutEffect(() => {
@@ -76,6 +85,9 @@ export function SkillPickerPopover({
 
   useEffect(() => {
     if (!open) return;
+    const raf = window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
     const onDocDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) {
@@ -84,17 +96,22 @@ export function SkillPickerPopover({
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     const onRelayout = () => computeCoords();
 
     document.addEventListener('mousedown', onDocDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', onRelayout);
     window.addEventListener('scroll', onRelayout, true);
     return () => {
+      window.cancelAnimationFrame(raf);
       document.removeEventListener('mousedown', onDocDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('resize', onRelayout);
       window.removeEventListener('scroll', onRelayout, true);
     };
@@ -127,10 +144,11 @@ export function SkillPickerPopover({
             ref={popoverRef}
             style={{
               position: 'fixed',
-              top: `${coords.top}px`,
+              top: coords.placeUp ? undefined : `${coords.top}px`,
+              bottom: coords.placeUp ? `${window.innerHeight - coords.top}px` : undefined,
               left: `${coords.left}px`,
-              transform: coords.placeUp ? 'translateY(-100%)' : undefined,
-              width: '340px',
+              width: `${Math.min(340, window.innerWidth - 16)}px`,
+              transformOrigin: `${coords.placeUp ? 'bottom' : 'top'} ${coords.alignRight ? 'right' : 'left'}`,
             }}
             className="am-popover-enter z-[120] overflow-hidden rounded-2xl border border-am-border-strong bg-am-popover text-am-ink shadow-am-popover"
           >
@@ -154,6 +172,7 @@ export function SkillPickerPopover({
               <div className="relative">
                 <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-am-muted" />
                 <input
+                  ref={searchInputRef}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="搜索技能名、$slug 或适用场景…"
@@ -173,7 +192,7 @@ export function SkillPickerPopover({
                   return (
                     <div
                       key={sk.id}
-                      className={`flex items-start gap-2.5 px-3 py-2 text-xs transition ${
+                      className={`flex items-start gap-2.5 px-3 py-2 text-xs transition-colors duration-150 ${
                         checked ? 'bg-am-accent-soft/55' : 'hover:bg-am-subtle/70'
                       }`}
                     >

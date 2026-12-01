@@ -53,6 +53,7 @@ export function ModelPicker({
   );
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
   const [customDraft, setCustomDraft] = useState('');
   const [coords, setCoords] = useState<{ top: number; left: number; width: number }>({
     top: 0,
@@ -146,13 +147,13 @@ export function ModelPicker({
     };
     const onViewportChange = () => updatePosition();
     document.addEventListener('mousedown', onDocDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('scroll', onViewportChange, true);
     return () => {
       window.cancelAnimationFrame(raf);
       document.removeEventListener('mousedown', onDocDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };
@@ -172,6 +173,11 @@ export function ModelPicker({
       (m) => m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q),
     );
   }, [catalog, query]);
+
+  // 键盘上下键索引：0 表示顶部「跟随默认」，1..N 对应 filteredModels
+  useEffect(() => {
+    setActiveIndex(query.trim() && filteredModels.length > 0 ? 1 : 0);
+  }, [query, filteredModels.length]);
 
   const displayButtonText = useMemo(() => {
     if (cleanVal) {
@@ -222,7 +228,7 @@ export function ModelPicker({
         }}
         className={
           variant === 'field'
-            ? 'flex w-full items-center justify-between gap-2 rounded-[10px] border border-am-border-strong bg-am-surface px-3 py-2 text-left text-[13px] text-am-ink shadow-2xs transition hover:bg-am-subtle focus:border-am-accent focus:outline-none'
+            ? 'flex w-full items-center justify-between gap-2 rounded-[10px] border border-am-border-strong bg-am-surface px-3 py-2 text-left text-[13px] text-am-ink shadow-2xs transition-colors duration-150 hover:bg-am-subtle focus:border-am-accent focus:outline-none'
             : `am-pressable inline-flex max-w-full items-center gap-1 rounded-[8px] border px-2 py-0.5 text-[11px] font-medium ${
                 cleanVal
                   ? 'border-am-accent/35 bg-am-accent-soft text-am-accent'
@@ -249,6 +255,7 @@ export function ModelPicker({
               top: isUp ? undefined : `${coords.top}px`,
               bottom: isUp ? `${window.innerHeight - coords.top}px` : undefined,
               width: `${coords.width}px`,
+              transformOrigin: `${isUp ? 'bottom' : 'top'} ${align === 'right' ? 'right' : 'left'}`,
             }}
             className="am-popover-enter z-[120] overflow-hidden rounded-2xl border border-am-border-strong bg-am-popover text-left shadow-am-popover"
           >
@@ -261,7 +268,33 @@ export function ModelPicker({
                     ref={searchInputRef}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="搜索可选模型…"
+                    onKeyDown={(e) => {
+                      const total = 1 + filteredModels.length;
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setActiveIndex((prev) => (prev + 1) % total);
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setActiveIndex((prev) => (prev - 1 + total) % total);
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (activeIndex === 0) {
+                          onChange(undefined, undefined);
+                          closeAndRestoreFocus();
+                        } else {
+                          const target = filteredModels[activeIndex - 1];
+                          if (target) {
+                            onChange(target.id, target);
+                            closeAndRestoreFocus();
+                          } else if (query.trim()) {
+                            onChange(query.trim(), undefined);
+                            setQuery('');
+                            closeAndRestoreFocus();
+                          }
+                        }
+                      }
+                    }}
+                    placeholder="搜索模型（↑↓ 选择，回车确认）…"
                     className="w-full rounded-[8px] border border-am-border bg-am-surface py-1 pr-2 pl-7 text-xs text-am-ink placeholder-am-muted focus:border-am-accent focus:outline-none"
                   />
                 </div>
@@ -293,14 +326,17 @@ export function ModelPicker({
             <div className="max-h-56 overflow-y-auto p-1.5" role="listbox">
               <button
                 type="button"
+                onMouseEnter={() => setActiveIndex(0)}
                 onClick={() => {
                   onChange(undefined, undefined);
                   closeAndRestoreFocus();
                 }}
-                className={`flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-xs transition ${
+                className={`flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-xs transition-colors duration-150 ${
                   !cleanVal
                     ? 'bg-am-selected font-semibold text-am-ink'
-                    : 'text-am-ink hover:bg-am-subtle'
+                    : activeIndex === 0
+                      ? 'bg-am-subtle text-am-ink'
+                      : 'text-am-ink hover:bg-am-subtle'
                 }`}
               >
                 <div className="min-w-0">
@@ -314,21 +350,25 @@ export function ModelPicker({
                 {!cleanVal && <Check className="h-3.5 w-3.5 shrink-0 text-am-ok" />}
               </button>
 
-              {filteredModels.map((m) => {
+              {filteredModels.map((m, idx) => {
                 const selected = cleanVal === m.id;
+                const highlighted = activeIndex === idx + 1;
                 const maxEff = m.efforts?.[m.efforts.length - 1];
                 return (
                   <button
                     key={m.id}
                     type="button"
+                    onMouseEnter={() => setActiveIndex(idx + 1)}
                     onClick={() => {
                       onChange(m.id, m);
                       closeAndRestoreFocus();
                     }}
-                    className={`mt-0.5 flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-xs transition ${
+                    className={`mt-0.5 flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-xs transition-colors duration-150 ${
                       selected
                         ? 'bg-am-selected font-semibold text-am-ink'
-                        : 'text-am-ink hover:bg-am-subtle'
+                        : highlighted
+                          ? 'bg-am-subtle text-am-ink'
+                          : 'text-am-ink hover:bg-am-subtle'
                     }`}
                   >
                     <div className="min-w-0 flex-1">

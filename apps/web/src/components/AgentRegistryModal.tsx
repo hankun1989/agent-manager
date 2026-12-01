@@ -19,10 +19,11 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { AgentAvatar } from './AgentAvatar';
 import { ModelPicker } from './ModelPicker';
+import { confirmDialog, toast } from './Toaster';
 
 interface Props {
   agents: AgentConfig[];
@@ -86,6 +87,14 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
     }
   };
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   const openEdit = (agent: AgentConfig) => {
     setEditingId(agent.id);
     setForm({
@@ -128,11 +137,18 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
   };
 
   const handleDelete = async (agent: AgentConfig) => {
-    if (!window.confirm(`确定彻底删除「${agent.name}」吗？（删除后可随时重新扫描或手工添加）`)) return;
+    const ok = await confirmDialog({
+      title: `彻底移除「${agent.name}」？`,
+      description: '移除后仍可随时通过本机自动扫描或手动配置重新添加。',
+      confirmLabel: '确认移除',
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
       await api.deleteAgent(agent.id);
       await onRefresh();
       setNotice({ type: 'ok', text: `已彻底移除 ${agent.name}` });
+      toast.success(`已从花名册移除「${agent.name}」`);
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : String(err) });
     }
@@ -297,8 +313,13 @@ export function AgentRegistryModal({ agents, onClose, onRefresh }: Props) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop backdrop-blur-xs p-4">
-      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-am-border-strong bg-am-popover shadow-am-popover">
+    <div
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="am-modal-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop backdrop-blur-xs p-4"
+    >
+      <div className="am-modal-panel-enter flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-am-border-strong bg-am-popover shadow-am-popover">
         {/* 顶栏 */}
         <div className="flex items-center justify-between border-b border-am-border bg-am-sidebar px-6 py-4">
           <div>
