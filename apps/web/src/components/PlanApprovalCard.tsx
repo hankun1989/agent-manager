@@ -22,7 +22,7 @@ interface Props {
 }
 
 /**
- * 温暖明亮风《角色与流程拍板卡片》：支持就地微调角色/权限/步骤负责人，一键拍板开工
+ * 核心决策焦点 ——《立项拍板书页》（自适应纯白日光与石墨深色模式）
  */
 export function PlanApprovalCard({
   plan,
@@ -38,7 +38,6 @@ export function PlanApprovalCard({
   const [showFeedback, setShowFeedback] = useState(false);
 
   useEffect(() => {
-    // 正在本地微调草稿时，不因房间其他状态推送（如成员活动更新）覆盖用户编辑内容
     setDraft((prev) => {
       if (editing && prev.version === plan.version && prev.approved === plan.approved) {
         return prev;
@@ -91,65 +90,115 @@ export function PlanApprovalCard({
   };
 
   const findMember = (id?: string) => members.find((m) => m.id === id);
+  const isActionable = isLatestPending && !draft.approved;
 
   return (
-    <div className="my-2 overflow-hidden rounded-3xl border border-[#F0C8A8] bg-white shadow-[0_8px_28px_rgba(160,105,60,0.10)]">
-      {/* 卡片头部 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE4D6] bg-gradient-to-r from-[#FFF6EE] to-[#FDF9F3] px-5 py-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="rounded-lg bg-[#FFE6D1] px-2.5 py-0.5 text-[11px] font-semibold text-[#BF5322]">
-              分工方案 v{draft.version}
-            </span>
-            {draft.approved ? (
-              <span className="flex items-center gap-1 text-xs font-semibold text-[#2E7D58]">
-                <CheckCircle2 className="h-3.5 w-3.5" /> 你已拍板锁定
+    <section
+      className={`my-3 overflow-hidden rounded-2xl transition ${
+        isActionable
+          ? 'am-paper-card border-am-border-strong'
+          : 'border border-am-border bg-am-sidebar/65'
+      }`}
+    >
+      {isActionable && (
+        <div className="h-[3px] w-full bg-gradient-to-r from-am-accent to-am-ok" />
+      )}
+
+      {/* 眉头摘要 */}
+      <div className="border-b border-am-border px-6 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`am-tabular rounded-[6px] px-2 py-0.5 text-[11px] font-semibold ${
+                  draft.approved
+                    ? 'bg-am-ok-soft text-am-ok'
+                    : 'bg-am-accent-soft text-am-accent'
+                }`}
+              >
+                {draft.approved ? `已拍板锁定 · v${draft.version}` : `等你拍板 · 方案 v${draft.version}`}
               </span>
-            ) : (
-              <span className="text-xs font-semibold text-[#C97612]">大家商量好了，等你拍板</span>
+              {draft.approved ? (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-am-ok">
+                  <CheckCircle2 className="h-3.5 w-3.5" /> 按此分工推进（后续可直接发话或 @成员 干活）
+                </span>
+              ) : (
+                <span className="text-xs text-am-muted">成员已收敛共识，确认后立即按角色开工</span>
+              )}
+            </div>
+
+            <h3 className="am-font-editorial mt-2 text-[19px] leading-[27px] font-semibold text-am-ink">
+              {draft.summary}
+            </h3>
+            <p className="mt-1 text-[13px] leading-relaxed text-am-soft">{draft.rationale}</p>
+            {draft.consensusNotes && (
+              <p className="mt-2 border-l-2 border-am-accent/65 pl-3 text-[12px] leading-relaxed text-am-soft">
+                <span className="font-semibold text-am-ink">互评收敛：</span>
+                {draft.consensusNotes}
+              </p>
             )}
           </div>
-          <p className="mt-1.5 text-sm font-semibold text-[#2E221B]">{draft.summary}</p>
-          <p className="mt-0.5 text-xs text-[#7A6555]">{draft.rationale}</p>
-          {draft.consensusNotes && (
-            <p className="mt-1.5 rounded-xl border border-[#F0DFCE] bg-white/80 px-2.5 py-1 text-[11px] text-[#6E5B4D]">
-              <span className="font-semibold text-[#B86A14]">互评共识：</span>
-              {draft.consensusNotes}
-            </p>
+
+          {isActionable && (
+            <button
+              type="button"
+              onClick={() => setEditing((v) => !v)}
+              className={`am-pressable flex shrink-0 items-center gap-1.5 rounded-[9px] border px-3 py-1.5 text-xs font-medium ${
+                editing
+                  ? 'border-am-accent bg-am-accent-soft text-am-accent'
+                  : 'border-am-border-strong bg-am-subtle text-am-soft hover:bg-am-hover hover:text-am-ink'
+              }`}
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              {editing ? '完成微调' : '微调角色 / 步骤'}
+            </button>
           )}
         </div>
-
-        {isLatestPending && !draft.approved && (
-          <button
-            onClick={() => setEditing((v) => !v)}
-            className={`flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
-              editing
-                ? 'border-[#E07A48] bg-[#FFF0E3] text-[#C85A2B]'
-                : 'border-[#E3D6C6] bg-white text-[#5A483B] hover:bg-[#FAF5EC]'
-            }`}
-          >
-            <Edit3 className="h-3.5 w-3.5" />
-            {editing ? '完成微调' : '手动调整角色/步骤'}
-          </button>
-        )}
       </div>
 
-      {/* 动态角色分配区 */}
-      <div className="border-b border-[#F0E6D9] px-5 py-4">
-        <h4 className="mb-2.5 text-[11px] font-semibold tracking-wider text-[#8C7767] uppercase">
-          商定的动态角色分配
-        </h4>
-        <div className="grid gap-2.5 sm:grid-cols-2">
+      {/* 角色分工席位 */}
+      <div className="border-b border-am-border px-6 py-4">
+        <div className="mb-2 text-[11px] font-semibold tracking-wider text-am-muted uppercase">
+          角色分工席位
+        </div>
+        <div className="divide-y divide-am-border">
           {draft.roles.map((r, idx) => (
-            <div
-              key={r.agentId}
-              className="rounded-2xl border border-[#EDE2D4] bg-[#FCF9F4] p-3 text-xs"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <AgentAvatar agent={findMember(r.agentId)} nameFallback={r.agentName} size="xs" />
-                  <span className="font-semibold text-[#2E221B]">{r.agentName}</span>
+            <div key={r.agentId} className="py-2.5 first:pt-1 last:pb-0">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <div className="pt-0.5">
+                    <AgentAvatar agent={findMember(r.agentId)} nameFallback={r.agentName} size="sm" />
+                  </div>
+                  {editing ? (
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13px] font-semibold text-am-ink">{r.agentName}</span>
+                        <input
+                          value={r.roleTitle}
+                          onChange={(e) => updateRole(idx, { roleTitle: e.target.value })}
+                          className="flex-1 rounded-[8px] border border-am-border-strong bg-am-subtle px-2 py-1 text-xs font-medium text-am-accent"
+                        />
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={r.responsibilities}
+                        onChange={(e) => updateRole(idx, { responsibilities: e.target.value })}
+                        className="w-full resize-none rounded-[8px] border border-am-border-strong bg-am-subtle px-2 py-1 text-xs text-am-soft"
+                      />
+                    </div>
+                  ) : (
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13px] font-semibold text-am-ink">{r.agentName}</span>
+                        <span className="text-xs font-medium text-am-accent">· {r.roleTitle}</span>
+                      </div>
+                      <p className="mt-0.5 text-[12px] leading-relaxed text-am-soft">
+                        {r.responsibilities}
+                      </p>
+                    </div>
+                  )}
                 </div>
+
                 {editing ? (
                   <select
                     value={r.writeAccess}
@@ -158,17 +207,17 @@ export function PlanApprovalCard({
                         writeAccess: e.target.value as 'read_only' | 'workspace_write',
                       })
                     }
-                    className="rounded-lg border border-[#DFD2C1] bg-white px-1.5 py-0.5 text-[11px] text-[#3A2B20]"
+                    className="rounded-[8px] border border-am-border-strong bg-am-subtle px-2 py-1 text-[11px] text-am-ink"
                   >
                     <option value="read_only">只读模式</option>
                     <option value="workspace_write">可写工作区</option>
                   </select>
                 ) : (
                   <span
-                    className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-medium ${
                       r.writeAccess === 'workspace_write'
-                        ? 'bg-[#FEF3DF] text-[#B56A14]'
-                        : 'bg-[#EFE7DC] text-[#7A6555]'
+                        ? 'bg-am-warn-soft text-am-warn'
+                        : 'bg-am-subtle text-am-muted'
                     }`}
                   >
                     {r.writeAccess === 'workspace_write' ? (
@@ -183,69 +232,54 @@ export function PlanApprovalCard({
                   </span>
                 )}
               </div>
-
-              {editing ? (
-                <div className="mt-2 space-y-1.5">
-                  <input
-                    value={r.roleTitle}
-                    onChange={(e) => updateRole(idx, { roleTitle: e.target.value })}
-                    className="w-full rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-xs font-medium text-[#C85A2B]"
-                  />
-                  <textarea
-                    rows={2}
-                    value={r.responsibilities}
-                    onChange={(e) => updateRole(idx, { responsibilities: e.target.value })}
-                    className="w-full resize-none rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-[11px] text-[#5A483B]"
-                  />
-                </div>
-              ) : (
-                <>
-                  <div className="mt-1.5 font-semibold text-[#C85A2B]">{r.roleTitle}</div>
-                  <p className="mt-1 text-[11px] leading-relaxed text-[#6E5B4D]">
-                    {r.responsibilities}
-                  </p>
-                </>
-              )}
             </div>
           ))}
         </div>
       </div>
 
-      {/* 流程步骤区 */}
-      <div className="px-5 py-4">
-        <div className="mb-2.5 flex items-center justify-between">
-          <h4 className="text-[11px] font-semibold tracking-wider text-[#8C7767] uppercase">
-            协作执行流水线 ({draft.steps.length} 步)
-          </h4>
+      {/* 串联步骤轴 */}
+      <div className="px-6 py-4">
+        <div className="mb-3 flex items-center justify-between">
+          <span className="am-tabular text-[11px] font-semibold tracking-wider text-am-muted uppercase">
+            执行步骤流水线 ({draft.steps.length} 步)
+          </span>
           {editing && (
             <button
+              type="button"
               onClick={addStep}
-              className="flex items-center gap-1 rounded-lg bg-[#FFF0E3] px-2.5 py-1 text-[11px] font-medium text-[#C85A2B] hover:bg-[#FFE3CC]"
+              className="am-pressable flex items-center gap-1 rounded-[8px] bg-am-subtle px-2.5 py-1 text-[11px] font-medium text-am-ink hover:bg-am-hover"
             >
               <Plus className="h-3 w-3" /> 增加步骤
             </button>
           )}
         </div>
 
-        <div className="space-y-2">
+        <div className="relative space-y-3 before:absolute before:top-3 before:bottom-3 before:left-[11px] before:w-px before:bg-am-border-strong">
           {draft.steps.map((s, idx) => (
-            <div
-              key={s.id}
-              className="rounded-2xl border border-[#EDE2D4] bg-[#FCF9F4] px-3.5 py-2.5 text-xs"
-            >
+            <div key={s.id} className="relative pl-8">
+              <span
+                className={`am-tabular absolute top-0.5 left-0 flex h-[23px] w-[23px] items-center justify-center rounded-full border font-mono text-[10px] font-semibold ${
+                  s.status === 'done'
+                    ? 'border-am-ok bg-am-ok-soft text-am-ok'
+                    : 'border-am-border-strong bg-am-surface text-am-soft'
+                }`}
+              >
+                {String(s.order).padStart(2, '0')}
+              </span>
+
               {editing ? (
-                <div className="space-y-2">
+                <div className="space-y-2 rounded-xl border border-am-border-strong bg-am-subtle/65 p-3">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono font-semibold text-[#C85A2B]">#{idx + 1}</span>
                     <input
                       value={s.title}
                       onChange={(e) => updateStep(idx, { title: e.target.value })}
-                      className="flex-1 rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-xs font-medium text-[#2E221B]"
+                      className="flex-1 rounded-[8px] border border-am-border-strong bg-am-surface px-2.5 py-1 text-xs font-medium text-am-ink"
                     />
                     {draft.steps.length > 1 && (
                       <button
+                        type="button"
                         onClick={() => removeStep(idx)}
-                        className="text-[#C94B4B] hover:text-[#A33636]"
+                        className="rounded p-1 text-am-danger hover:bg-am-danger-soft"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -261,7 +295,7 @@ export function PlanApprovalCard({
                             assigneeModelId: undefined,
                           })
                         }
-                        className="w-full rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-[11px] text-[#3A2B20]"
+                        className="w-full rounded-[8px] border border-am-border-strong bg-am-surface px-2 py-1 text-[11px] text-am-ink"
                       >
                         {members.map((m) => (
                           <option key={m.id} value={m.id}>
@@ -272,7 +306,7 @@ export function PlanApprovalCard({
                       <ModelPicker
                         agentId={s.assigneeAgentId}
                         value={s.assigneeModelId}
-                        inheritLabel="模型：跟随本群设置"
+                        inheritLabel="模型：跟随本群"
                         variant="compact"
                         onChange={(nextModel) => updateStep(idx, { assigneeModelId: nextModel })}
                       />
@@ -286,7 +320,7 @@ export function PlanApprovalCard({
                             reviewerModelId: undefined,
                           })
                         }
-                        className="w-full rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-[11px] text-[#3A2B20]"
+                        className="w-full rounded-[8px] border border-am-border-strong bg-am-surface px-2 py-1 text-[11px] text-am-ink"
                       >
                         <option value="">无自动交叉审查</option>
                         {members
@@ -312,38 +346,61 @@ export function PlanApprovalCard({
                     rows={2}
                     value={s.description}
                     onChange={(e) => updateStep(idx, { description: e.target.value })}
-                    className="w-full resize-none rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-[11px] text-[#5A483B]"
+                    className="w-full resize-none rounded-[8px] border border-am-border-strong bg-am-surface px-2.5 py-1 text-xs text-am-soft"
                   />
                 </div>
               ) : (
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#FFE6D1] font-mono text-[11px] font-bold text-[#BF5322]">
-                        {s.order}
-                      </span>
-                      <span className="font-semibold text-[#2E221B]">{s.title}</span>
+                <div className="flex flex-wrap items-start justify-between gap-2 pb-1">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-semibold text-am-ink">{s.title}</span>
                       {idx > 0 && Array.isArray(s.dependsOnOrders) && s.dependsOnOrders.length === 0 && (
-                        <span className="rounded-md bg-[#EAF8F1] px-1.5 py-0.5 text-[10px] font-medium text-[#2F7A57]">
-                          可并行
+                        <span className="rounded-[5px] bg-am-ok-soft px-1.5 py-0.5 text-[10px] font-medium text-am-ok">
+                          并行只读
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 pl-7 text-[11px] text-[#6E5B4D]">{s.description}</p>
-                    <p className="mt-1 pl-7 text-[11px] text-[#8C7767]">
-                      预期产出：<span className="font-medium text-[#4A3A2E]">{s.expectedDeliverable}</span>
+                    <p className="mt-0.5 text-[12px] leading-relaxed text-am-soft">{s.description}</p>
+                    <p className="mt-0.5 text-[11px] text-am-muted">
+                      交付物：<span className="font-medium text-am-ink">{s.expectedDeliverable}</span>
                     </p>
                   </div>
-                  <div className="flex flex-col items-end gap-1 text-[11px]">
-                    <span className="rounded-lg bg-white border border-[#E6DBCD] px-2 py-0.5 font-medium text-[#3A2B20]">
-                      主责：{findMember(s.assigneeAgentId)?.name ?? '未指定'}
-                      {s.assigneeModelId ? ` · ${s.assigneeModelId}` : ''}
-                    </span>
-                    {s.reviewerAgentId && (
-                      <span className="rounded-lg bg-[#FAF5EC] border border-[#E6DBCD] px-2 py-0.5 font-medium text-[#6E5B4D]">
-                        审查：{findMember(s.reviewerAgentId)?.name ?? '未指定'}
-                        {s.reviewerModelId ? ` · ${s.reviewerModelId}` : ''}
-                      </span>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[11px]">
+                    {isActionable ? (
+                      <>
+                        <div className="flex items-center gap-1">
+                          <span className="text-am-muted">
+                            {findMember(s.assigneeAgentId)?.name ?? '负责人'}:
+                          </span>
+                          <ModelPicker
+                            agentId={s.assigneeAgentId}
+                            value={s.assigneeModelId}
+                            inheritLabel="默认模型"
+                            variant="compact"
+                            align="right"
+                            onChange={(nextModel) => updateStep(idx, { assigneeModelId: nextModel })}
+                          />
+                        </div>
+                        {s.reviewerAgentId && (
+                          <span className="rounded-[6px] bg-am-subtle px-2 py-0.5 text-am-soft">
+                            审查: {findMember(s.reviewerAgentId)?.name}
+                            {s.reviewerModelId ? ` (${s.reviewerModelId})` : ''}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span className="rounded-[6px] bg-am-subtle px-2 py-0.5 font-medium text-am-ink">
+                          {findMember(s.assigneeAgentId)?.name ?? '未指定'}
+                          {s.assigneeModelId ? ` · ${s.assigneeModelId}` : ''}
+                        </span>
+                        {s.reviewerAgentId && (
+                          <span className="rounded-[6px] bg-am-subtle/75 px-2 py-0.5 text-am-soft">
+                            → 审查 {findMember(s.reviewerAgentId)?.name}
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
@@ -354,47 +411,56 @@ export function PlanApprovalCard({
       </div>
 
       {/* 拍板操作底栏 */}
-      {isLatestPending && !draft.approved && (
-        <div className="border-t border-[#EFE4D6] bg-[#FAF4EB] px-5 py-3.5">
+      {isActionable && (
+        <div className="border-t border-am-border bg-am-subtle/60 px-6 py-3.5">
           {showFeedback && (
             <div className="mb-3 flex gap-2">
               <input
                 value={feedback}
                 onChange={(e) => setFeedback(e.target.value)}
-                placeholder="输入修改意见，例如：让 Codex 和 Antigravity 互换角色，增加一步趣味测试"
-                className="flex-1 rounded-2xl border border-[#DFD2C1] bg-white px-3.5 py-2 text-xs text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:outline-none"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && feedback.trim() && !busy) {
+                    e.preventDefault();
+                    void onRenegotiate(feedback);
+                  }
+                }}
+                placeholder="输入修改意见，例如：让 Codex 和 Antigravity 互换角色，增加一步回归验证"
+                className="flex-1 rounded-[10px] border border-am-border-strong bg-am-surface px-3.5 py-2 text-xs text-am-ink placeholder-am-muted focus:border-am-accent focus:outline-none"
               />
               <button
+                type="button"
                 disabled={busy || !feedback.trim()}
                 onClick={() => void onRenegotiate(feedback)}
-                className="rounded-2xl bg-[#D9822B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#C27120] disabled:opacity-50"
+                className="am-btn-primary rounded-[10px] px-4 py-2 text-xs font-semibold disabled:opacity-45"
               >
-                发送并重议
+                发送重议
               </button>
             </div>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
+              type="button"
               onClick={() => setShowFeedback((v) => !v)}
               disabled={busy}
-              className="flex items-center gap-1.5 rounded-2xl border border-[#DFD2C1] bg-white px-3.5 py-2 text-xs font-medium text-[#5A483B] hover:bg-[#F3EBE0]"
+              className="am-pressable flex items-center gap-1.5 rounded-[10px] px-3 py-2 text-xs font-medium text-am-soft hover:bg-am-hover hover:text-am-ink"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              打回重议分工
+              提意见重排分工
             </button>
 
             <button
+              type="button"
               disabled={busy}
               onClick={() => void onApprove(draft)}
-              className="flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-[#3F8E68] to-[#2F7A57] px-5 py-2 text-xs font-semibold text-white shadow-md shadow-[#3F8E68]/25 hover:opacity-95 disabled:opacity-50"
+              className="am-btn-sage flex h-10 items-center gap-2 rounded-[11px] px-5 text-[13px] font-semibold disabled:opacity-50"
             >
               <CheckCircle2 className="h-4 w-4" />
-              拍板批准，按此角色分工开工
+              拍板并开工
             </button>
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }

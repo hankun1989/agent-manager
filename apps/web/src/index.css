@@ -1,14 +1,118 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==================== 双态自适应语义色板（纯净日光白 + 原生石墨深色） ==================== */
+:root {
+  --am-canvas: #ffffff;
+  --am-sidebar: #f7f7f8;
+  --am-surface: #ffffff;
+  --am-popover: #ffffff;
+  --am-subtle: #f2f3f5;
+  --am-hover: #ebebee;
+  --am-selected: #eceef2;
+  --am-user-bubble: #f3f4f6;
+  --am-border: rgba(15, 23, 42, 0.08);
+  --am-border-strong: rgba(15, 23, 42, 0.15);
+  --am-ink: #111318;
+  --am-ink-soft: #4b5262;
+  --am-ink-muted: #788091;
+  --am-accent: #cf5932;
+  --am-accent-soft: rgba(207, 89, 50, 0.11);
+  --am-ok: #127852;
+  --am-ok-soft: #eaf7f1;
+  --am-warn: #a66010;
+  --am-warn-soft: #fef4e3;
+  --am-danger: #c93b3b;
+  --am-danger-soft: #fef1f1;
+  --am-backdrop: rgba(15, 18, 24, 0.36);
+  --am-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 20px -10px rgba(15, 23, 42, 0.08);
+  --am-popover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 4px 12px rgba(15, 23, 42, 0.08), 0 20px 40px -12px rgba(15, 23, 42, 0.16);
+  --am-code-bg: #f6f7f9;
+  --am-code-head: #eef0f3;
+  --am-inline-code-bg: #f1f3f5;
+  --am-inline-code-ink: #1e293b;
+  --am-scrollbar: rgba(100, 110, 128, 0.24);
+  --am-scrollbar-hover: rgba(100, 110, 128, 0.42);
+}
+
+html.dark {
+  --am-canvas: #131417;
+  --am-sidebar: #0e0f12;
+  --am-surface: #1a1c21;
+  --am-popover: #1e2026;
+  --am-subtle: #22252c;
+  --am-hover: #262a33;
+  --am-selected: #232730;
+  --am-user-bubble: #22252d;
+  --am-border: rgba(255, 255, 255, 0.08);
+  --am-border-strong: rgba(255, 255, 255, 0.16);
+  --am-ink: #f3f4f6;
+  --am-ink-soft: #a6adbb;
+  --am-ink-muted: #737b8c;
+  --am-accent: #eb7e56;
+  --am-accent-soft: rgba(235, 126, 86, 0.15);
+  --am-ok: #34d399;
+  --am-ok-soft: rgba(52, 211, 153, 0.14);
+  --am-warn: #fbbf24;
+  --am-warn-soft: rgba(251, 191, 36, 0.14);
+  --am-danger: #f87171;
+  --am-danger-soft: rgba(248, 113, 113, 0.14);
+  --am-backdrop: rgba(0, 0, 0, 0.62);
+  --am-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 3px rgba(0, 0, 0, 0.28), 0 10px 24px -10px rgba(0, 0, 0, 0.45);
+  --am-popover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 6px 16px rgba(0, 0, 0, 0.4), 0 24px 48px -12px rgba(0, 0, 0, 0.65);
+  --am-code-bg: #181a20;
+  --am-code-head: #1f222a;
+  --am-inline-code-bg: #232730;
+  --am-inline-code-ink: #e2e8f0;
+  --am-scrollbar: rgba(160, 170, 190, 0.22);
+  --am-scrollbar-hover: rgba(160, 170, 190, 0.38);
+}
+
+@theme inline {
+  --color-am-canvas: var(--am-canvas);
+  --color-am-sidebar: var(--am-sidebar);
+  --color-am-surface: var(--am-surface);
+  --color-am-popover: var(--am-popover);
+  --color-am-subtle: var(--am-subtle);
+  --color-am-hover: var(--am-hover);
+  --color-am-selected: var(--am-selected);
+  --color-am-user-bubble: var(--am-user-bubble);
+  --color-am-border: var(--am-border);
+  --color-am-border-strong: var(--am-border-strong);
+  --color-am-ink: var(--am-ink);
+  --color-am-soft: var(--am-ink-soft);
+  --color-am-muted: var(--am-ink-muted);
+  --color-am-accent: var(--am-accent);
+  --color-am-accent-soft: var(--am-accent-soft);
+  --color-am-ok: var(--am-ok);
+  --color-am-ok-soft: var(--am-ok-soft);
+  --color-am-warn: var(--am-warn);
+  --color-am-warn-soft: var(--am-warn-soft);
+  --color-am-danger: var(--am-danger);
+  --color-am-danger-soft: var(--am-danger-soft);
+  --color-am-backdrop: var(--am-backdrop);
+  --shadow-am-card: var(--am-card-shadow);
+  --shadow-am-popover: var(--am-popover-shadow);
+}
+
 @layer base {
   * {
-    border-color: #e6dbcd;
+    border-color: var(--am-border);
   }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-    background-color: #faf6f0;
-    color: #2f241d;
+    background-color: var(--am-canvas);
+    color: var(--am-ink);
     overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background-color: rgba(207, 89, 50, 0.22);
+  }
+  button:not(:disabled) {
+    cursor: pointer;
   }
   ::-webkit-scrollbar {
     width: 6px;
@@ -18,12 +122,84 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(155, 130, 105, 0.28);
+    background: var(--am-scrollbar);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(155, 130, 105, 0.45);
+    background: var(--am-scrollbar-hover);
   }
+}
+
+/* 人文衬线标题（仅点睛欢迎页主标题与拍板方案标题） */
+.am-font-editorial {
+  font-family: "Songti SC", "STSong", "New York", "Iowan Old Style", Georgia, serif;
+}
+
+/* 等宽数字对齐 */
+.am-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 卡片浮层与物理微触感主按钮（浅色为深石墨主钮，深色自适应反转为亮白主钮，像 Codex / Linear 一样利落） */
+.am-paper-card {
+  background-color: var(--am-surface);
+  border: 1px solid var(--am-border);
+  box-shadow: var(--am-card-shadow);
+}
+
+.am-btn-primary {
+  background-color: #181a1f;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 1px 2px rgba(15, 23, 42, 0.12);
+  transition: transform 100ms ease, background-color 140ms ease, opacity 140ms ease;
+}
+.am-btn-primary:hover:not(:disabled) {
+  background-color: #272a32;
+}
+.am-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+html.dark .am-btn-primary {
+  background-color: #f3f4f6;
+  color: #111318;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+html.dark .am-btn-primary:hover:not(:disabled) {
+  background-color: #ffffff;
+}
+
+.am-btn-sage {
+  background: linear-gradient(180deg, #16865d 0%, #116e4c 100%);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 1px 2px rgba(15, 23, 42, 0.14);
+  transition: transform 100ms ease, filter 140ms ease, opacity 140ms ease;
+}
+.am-btn-sage:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.am-btn-sage:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.am-pressable {
+  transition: transform 100ms ease, background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.am-pressable:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* 欢迎工作台克制的顶部微光（纯静态 0 重绘） */
+.am-studio-welcome {
+  background-color: var(--am-canvas);
+  background-image:
+    radial-gradient(ellipse 60% 42% at 15% 6%, rgba(148, 163, 184, 0.08), transparent 70%),
+    radial-gradient(ellipse 46% 36% at 86% 92%, rgba(207, 89, 50, 0.045), transparent 70%);
+}
+html.dark .am-studio-welcome {
+  background-image:
+    radial-gradient(ellipse 60% 42% at 15% 6%, rgba(255, 255, 255, 0.035), transparent 70%),
+    radial-gradient(ellipse 46% 36% at 86% 92%, rgba(235, 126, 86, 0.04), transparent 70%);
 }
 
 /* Electron macOS 沉浸式无框标题栏拖拽区域 */
@@ -37,15 +213,15 @@
   -webkit-app-region: no-drag;
 }
 
-/* 温暖家庭阅读风 Markdown 排版 */
+/* 现代文档级 Markdown 排版（自适应纯白与深色模式） */
 .am-markdown {
-  font-size: 0.91rem;
-  line-height: 1.72;
-  color: #36281f;
+  font-size: 0.9375rem;
+  line-height: 1.68;
+  color: var(--am-ink);
   word-break: break-word;
 }
 .am-markdown p {
-  margin-bottom: 0.55rem;
+  margin-bottom: 0.7rem;
 }
 .am-markdown p:last-child {
   margin-bottom: 0;
@@ -54,20 +230,27 @@
 .am-markdown h2,
 .am-markdown h3 {
   font-weight: 600;
-  color: #261b14;
-  margin-top: 0.9rem;
+  color: var(--am-ink);
+  letter-spacing: -0.01em;
+  margin-top: 1.05rem;
   margin-bottom: 0.45rem;
 }
+.am-markdown h1 {
+  font-size: 1.2rem;
+  line-height: 1.45;
+}
 .am-markdown h2 {
-  font-size: 1rem;
+  font-size: 1.08rem;
+  line-height: 1.45;
 }
 .am-markdown h3 {
-  font-size: 0.93rem;
+  font-size: 0.98rem;
+  line-height: 1.5;
 }
 .am-markdown ul,
 .am-markdown ol {
-  padding-left: 1.25rem;
-  margin-bottom: 0.55rem;
+  padding-left: 1.3rem;
+  margin-bottom: 0.7rem;
 }
 .am-markdown ul {
   list-style: disc;
@@ -76,105 +259,86 @@
   list-style: decimal;
 }
 .am-markdown li {
-  margin-bottom: 0.22rem;
+  margin-bottom: 0.25rem;
+}
+.am-markdown strong {
+  font-weight: 600;
+  color: var(--am-ink);
 }
 .am-markdown code {
-  background: #f5ede2;
-  border: 1px solid #e6d8c7;
-  border-radius: 0.4rem;
-  padding: 0.1rem 0.38rem;
+  background: var(--am-inline-code-bg);
+  border: 1px solid var(--am-border);
+  border-radius: 0.375rem;
+  padding: 0.08rem 0.36rem;
   font-size: 0.82rem;
-  color: #b85326;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--am-inline-code-ink);
+  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 .am-markdown pre {
-  background: #f8f2e8;
-  border: 1px solid #e6d8c7;
+  background: var(--am-code-bg);
+  border: 1px solid var(--am-border);
   border-radius: 0.75rem;
   padding: 0.8rem 1rem;
   overflow-x: auto;
-  margin: 0.65rem 0;
+  margin: 0.7rem 0;
 }
 .am-markdown pre code {
   background: transparent;
   border: none;
   padding: 0;
-  color: #3a2b20;
+  color: var(--am-ink);
 }
 .am-markdown blockquote {
-  border-left: 3px solid #e07a48;
-  background: #fff7f0;
+  border-left: 2.5px solid var(--am-border-strong);
+  background: var(--am-subtle);
   border-radius: 0 0.5rem 0.5rem 0;
-  padding: 0.45rem 0.8rem;
-  color: #6b5647;
-  margin: 0.55rem 0;
+  padding: 0.45rem 0.85rem;
+  color: var(--am-ink-soft);
+  margin: 0.65rem 0;
 }
 .am-markdown table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.6rem 0;
-  font-size: 0.82rem;
+  margin: 0.7rem 0;
+  font-size: 0.83rem;
 }
 .am-markdown th,
 .am-markdown td {
-  border: 1px solid #e6d8c7;
-  padding: 0.42rem 0.65rem;
+  border: 1px solid var(--am-border);
+  padding: 0.45rem 0.7rem;
   text-align: left;
 }
 .am-markdown th {
-  background: #f4ece0;
-  color: #2f241d;
+  background: var(--am-subtle);
+  font-weight: 600;
+  color: var(--am-ink);
 }
 
-/* 角色思考与执行中的柔和流动进度条 */
-@keyframes am-shimmer {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
-  }
-}
-
-.am-shimmer-bar {
-  background: linear-gradient(
-    90deg,
-    rgba(224, 122, 72, 0.18) 0%,
-    rgba(224, 122, 72, 0.85) 35%,
-    rgba(63, 142, 104, 0.85) 65%,
-    rgba(224, 122, 72, 0.18) 100%
-  );
-  background-size: 200% 100%;
-  animation: am-shimmer 2.1s linear infinite;
-}
-
-/* 温润客厅风输入舱（仅使用纯 GPU 合成层 opacity 微呼吸提示运行态，零主线程重绘、零冷色违和感） */
+/* 一体式悬浮输入舱（纯白/石墨浮层，运行态纯 GPU opacity 轻呼吸） */
 @keyframes am-warm-breathe {
   0%,
   100% {
-    opacity: 0.35;
+    opacity: 0.22;
   }
   50% {
-    opacity: 0.9;
+    opacity: 0.72;
   }
 }
 
 .am-prism-composer-wrap {
   position: relative;
-  border-radius: 1.25rem;
-  border: 1px solid #e4d7c6;
-  background: #ffffff;
-  box-shadow: 0 4px 18px rgba(140, 95, 55, 0.06);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  border-radius: 1rem;
+  border: 1px solid var(--am-border-strong);
+  background: var(--am-surface);
+  box-shadow: var(--am-card-shadow);
+  transition: border-color 140ms ease;
 }
 
 .am-prism-composer-wrap:focus-within {
-  border-color: #e07a48;
-  box-shadow: 0 6px 22px rgba(224, 122, 72, 0.11);
+  border-color: rgba(100, 116, 139, 0.45);
 }
-
-.am-prism-composer-active {
-  border-color: rgba(224, 122, 72, 0.55);
+html.dark .am-prism-composer-wrap:focus-within {
+  border-color: rgba(255, 255, 255, 0.28);
 }
 
 .am-prism-composer-active::after {
@@ -182,20 +346,34 @@
   pointer-events: none;
   position: absolute;
   inset: -1px;
-  border-radius: 1.25rem;
-  border: 1.5px solid #e07a48;
+  border-radius: 1rem;
+  border: 1.5px solid var(--am-ok);
   will-change: opacity;
-  animation: am-warm-breathe 2.8s ease-in-out infinite;
+  animation: am-warm-breathe 3s ease-in-out infinite;
+}
+
+@keyframes am-popover-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.am-popover-enter {
+  animation: am-popover-in 130ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .am-shimmer-bar,
-  .am-prism-composer-active::after {
+  .am-prism-composer-active::after,
+  .am-popover-enter {
     animation: none;
   }
 }
 
-/* 分栏拖拽调宽期间禁止误选文字 */
 body.am-resizing {
   user-select: none;
   cursor: col-resize !important;

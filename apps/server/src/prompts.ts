@@ -94,6 +94,7 @@ export function buildNegotiationRound1Prompt(params: {
   sharedStateMd?: string;
   attachments?: AttachmentItem[];
   workspaceSnapshot?: string;
+  skillsBlock?: string;
 }): string {
   const {
     room,
@@ -105,6 +106,7 @@ export function buildNegotiationRound1Prompt(params: {
     sharedStateMd,
     attachments = [],
     workspaceSnapshot,
+    skillsBlock = '',
   } = params;
   const priorSection =
     priorProposals.length > 0
@@ -135,7 +137,7 @@ ${room.objective}
 
 【工作目录】
 ${room.worktreePath ? `${room.worktreePath}（独立 Git Worktree 分支 ${room.worktreeBranch}）` : room.workspaceDir || '（未绑定代码目录，纯方案/内容协作模式）'}
-${snapshotSection}${attachmentSection}${memorySection}
+${snapshotSection}${attachmentSection}${skillsBlock}${memorySection}
 【本群全部成员与能力画像】
 ${formatMemberDirectory(members)}
 ${priorSection}${feedbackSection}
@@ -186,6 +188,7 @@ export function buildNegotiationPlanPrompt(params: {
   userFeedback?: string;
   previousPlan?: CollaborationPlan;
   workspaceSnapshot?: string;
+  skillsBlock?: string;
 }): string {
   const {
     room,
@@ -196,6 +199,7 @@ export function buildNegotiationPlanPrompt(params: {
     userFeedback,
     previousPlan,
     workspaceSnapshot,
+    skillsBlock = '',
   } = params;
 
   const proposalsText = proposals
@@ -224,7 +228,7 @@ export function buildNegotiationPlanPrompt(params: {
 【任务标题】${room.title}
 【任务需求】${room.objective}
 【工作目录】${room.workspaceDir || '（无代码目录）'}
-${snapshotSection}
+${snapshotSection}${skillsBlock}
 【本群成员清单（请严格使用下方精确的 agentId）】
 ${formatMemberDirectory(members)}
 
@@ -432,6 +436,7 @@ export function buildStepExecutionPrompt(params: {
   memories?: MemoryEntry[];
   sharedStateMd?: string;
   attachments?: AttachmentItem[];
+  skillsBlock?: string;
   reworkFeedback?: { reviewerName: string; reviewContent: string; mustFix?: string[] };
 }): string {
   const {
@@ -445,6 +450,7 @@ export function buildStepExecutionPrompt(params: {
     memories = [],
     sharedStateMd,
     attachments = [],
+    skillsBlock = '',
     reworkFeedback,
   } = params;
   const effectiveDir = room.worktreePath || room.workspaceDir;
@@ -487,7 +493,7 @@ export function buildStepExecutionPrompt(params: {
 
 【总任务目标】
 ${room.title} — ${room.objective}
-${attachmentSection}${memorySection}
+${attachmentSection}${skillsBlock}${memorySection}
 【当前轮到你负责的环节（第 ${step.order}/${plan.steps.length} 步）】
 - 环节名称：${step.title}
 - 具体要求：${step.description}
@@ -510,8 +516,18 @@ export function buildStepReviewPrompt(params: {
   assigneeName: string;
   deliverableContent: string;
   gitDiffSummary?: string;
+  skillsBlock?: string;
 }): string {
-  const { room, reviewer, reviewerRole, step, assigneeName, deliverableContent, gitDiffSummary } = params;
+  const {
+    room,
+    reviewer,
+    reviewerRole,
+    step,
+    assigneeName,
+    deliverableContent,
+    gitDiffSummary,
+    skillsBlock = '',
+  } = params;
   const diffBlock = gitDiffSummary
     ? `\n【工作区真实 Git 代码变更快照（请与负责人的汇报交叉核对）】\n${gitDiffSummary}\n`
     : '';
@@ -521,7 +537,7 @@ export function buildStepReviewPrompt(params: {
 同事 **${assigneeName}** 刚刚提交了第 ${step.order} 步「${step.title}」。
 总任务目标：${room.objective}
 本环节预期交付物：${step.expectedDeliverable}
-
+${skillsBlock}
 【${assigneeName} 的交付说明】
 ${deliverableContent.slice(0, 5500)}
 ${diffBlock}
@@ -561,6 +577,7 @@ export function buildMentionReplyPrompt(params: {
   attachments?: AttachmentItem[];
   memories?: MemoryEntry[];
   sharedStateMd?: string;
+  skillsBlock?: string;
 }): string {
   const {
     room,
@@ -573,6 +590,7 @@ export function buildMentionReplyPrompt(params: {
     attachments = [],
     memories = [],
     sharedStateMd,
+    skillsBlock = '',
   } = params;
   const history = recentMessages
     .slice(-10)
@@ -598,7 +616,7 @@ export function buildMentionReplyPrompt(params: {
 任务目标：${room.title} — ${room.objective}
 工作目录：${room.worktreePath || room.workspaceDir || '无'}
 权限与行动准则：${permGuide}
-${memorySection}${artSnippet}${attachmentSection}
+${skillsBlock}${memorySection}${artSnippet}${attachmentSection}
 【最近群聊上下文】
 ${history}
 

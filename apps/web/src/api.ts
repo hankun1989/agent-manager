@@ -6,6 +6,7 @@ import type {
   ChatMessage,
   CollaborationPlan,
   CreateRoomInput,
+  CreateSkillInput,
   DiscoveredCliCandidate,
   GitChangedFile,
   MemoryEntry,
@@ -19,6 +20,8 @@ import type {
   RoutineTask,
   SequencedServerEvent,
   ServerEvent,
+  SkillDetail,
+  SkillSummary,
   UpsertAgentInput,
   UpsertMemoryInput,
   UpsertRoutineInput,
@@ -36,6 +39,7 @@ declare global {
       pickDirectory: () => Promise<string | null>;
       getPathForFile?: (file: File) => string | null;
       onWindowShown?: (callback: () => void) => () => void;
+      setTheme?: (mode: 'system' | 'light' | 'dark') => void;
     };
   }
 }
@@ -110,6 +114,31 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  // ==================== Skills（零拷贝多源技能发现与安装） ====================
+  listSkills: (workspaceDir?: string, refresh = false) => {
+    const qs = new URLSearchParams();
+    if (workspaceDir) qs.set('workspaceDir', workspaceDir);
+    if (refresh) qs.set('refresh', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ skills: SkillSummary[]; managedDir: string }>(`/api/skills${suffix}`);
+  },
+  getSkillDetail: (id: string, workspaceDir?: string) => {
+    const qs = workspaceDir ? `?workspaceDir=${encodeURIComponent(workspaceDir)}` : '';
+    return request<{ skill: SkillDetail }>(`/api/skills/${encodeURIComponent(id)}${qs}`);
+  },
+  createSkill: (input: CreateSkillInput) =>
+    request<{ skill: SkillSummary }>('/api/skills', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  importSkillPath: (localPath: string) =>
+    request<{ skill: SkillSummary }>('/api/skills/import-path', {
+      method: 'POST',
+      body: JSON.stringify({ path: localPath }),
+    }),
+  deleteSkill: (id: string) =>
+    request<{ deleted: boolean }>(`/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
   // ==================== Rooms & Git Worktree & Usage ====================
   listRooms: () => request<{ rooms: Room[] }>('/api/rooms'),
   createRoom: (input: CreateRoomInput) =>
@@ -178,6 +207,11 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ syncMemory }),
     }),
+  updateRoomSkills: (id: string, skillIds: string[]) =>
+    request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/skills`, {
+      method: 'PATCH',
+      body: JSON.stringify({ skillIds }),
+    }),
   negotiateRoom: (id: string, feedback?: string) =>
     request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/negotiate`, {
       method: 'POST',
@@ -222,7 +256,11 @@ export const api = {
     content: string,
     renegotiate = false,
     attachments: AttachmentItem[] = [],
-    overrides?: { modelOverride?: string; effortOverride?: ReasoningEffort },
+    overrides?: {
+      modelOverride?: string;
+      effortOverride?: ReasoningEffort;
+      skillIds?: string[];
+    },
   ) =>
     request<{ message: ChatMessage }>(`/api/rooms/${id}/messages`, {
       method: 'POST',
@@ -232,6 +270,7 @@ export const api = {
         attachments,
         modelOverride: overrides?.modelOverride,
         effortOverride: overrides?.effortOverride,
+        skillIds: overrides?.skillIds,
       }),
     }),
 

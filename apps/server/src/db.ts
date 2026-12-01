@@ -212,9 +212,11 @@ export class AmDatabase {
     this.ensureColumn('rooms', 'base_branch', 'TEXT');
     this.ensureColumn('rooms', 'execution_effort', 'TEXT');
     this.ensureColumn('rooms', 'member_models_json', 'TEXT');
+    this.ensureColumn('rooms', 'skill_ids_json', 'TEXT');
     this.ensureColumn('rooms', 'sync_memory', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('rooms', 'routine_id', 'TEXT');
     this.ensureColumn('routines', 'sync_memory', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureColumn('routines', 'skill_ids_json', 'TEXT');
     this.ensureColumn('usage_records', 'model_id', 'TEXT');
     this.ensureColumn('usage_records', 'effort', 'TEXT');
   }
@@ -368,6 +370,9 @@ export class AmDatabase {
       memberModelChoices: row.member_models_json
         ? (JSON.parse(String(row.member_models_json)) as Record<string, RoomMemberModelChoice>)
         : undefined,
+      skillIds: row.skill_ids_json
+        ? (JSON.parse(String(row.skill_ids_json)) as string[])
+        : undefined,
       syncMemory: row.sync_memory === undefined || row.sync_memory === null ? true : Boolean(row.sync_memory),
       routineId: row.routine_id ? String(row.routine_id) : undefined,
       status: row.status as RoomStatus,
@@ -399,9 +404,9 @@ export class AmDatabase {
       .prepare(
         `INSERT INTO rooms (
           id, title, objective, workspace_dir, use_worktree, worktree_path, worktree_branch,
-          base_branch, execution_effort, member_models_json, sync_memory, routine_id, status, member_ids_json,
+          base_branch, execution_effort, member_models_json, skill_ids_json, sync_memory, routine_id, status, member_ids_json,
           facilitator_id, current_step_index, plan_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title=excluded.title,
           objective=excluded.objective,
@@ -412,6 +417,7 @@ export class AmDatabase {
           base_branch=excluded.base_branch,
           execution_effort=excluded.execution_effort,
           member_models_json=excluded.member_models_json,
+          skill_ids_json=excluded.skill_ids_json,
           sync_memory=excluded.sync_memory,
           routine_id=excluded.routine_id,
           status=excluded.status,
@@ -432,6 +438,7 @@ export class AmDatabase {
         room.baseBranch ?? null,
         room.executionEffort ?? null,
         room.memberModelChoices ? JSON.stringify(room.memberModelChoices) : null,
+        room.skillIds && room.skillIds.length > 0 ? JSON.stringify(room.skillIds) : null,
         room.syncMemory === false ? 0 : 1,
         room.routineId ?? null,
         room.status,
@@ -443,6 +450,18 @@ export class AmDatabase {
         room.updatedAt,
       );
     return room;
+  }
+
+  /** 更新房间挂载的常驻技能列表 */
+  updateRoomSkills(id: string, skillIds: string[]): Room | null {
+    const existing = this.getRoom(id);
+    if (!existing) return null;
+    const clean = Array.from(new Set(skillIds.map((s) => s.trim()).filter(Boolean)));
+    return this.updateRoomIfExists({
+      ...existing,
+      skillIds: clean.length > 0 ? clean : undefined,
+      updatedAt: new Date().toISOString(),
+    });
   }
 
   /** 切换房间是否与 Codex / Antigravity / T3 同步共享记忆 */
@@ -470,6 +489,7 @@ export class AmDatabase {
           base_branch=?,
           execution_effort=?,
           member_models_json=?,
+          skill_ids_json=?,
           sync_memory=?,
           routine_id=?,
           status=?,
@@ -490,6 +510,7 @@ export class AmDatabase {
         room.baseBranch ?? null,
         room.executionEffort ?? null,
         room.memberModelChoices ? JSON.stringify(room.memberModelChoices) : null,
+        room.skillIds && room.skillIds.length > 0 ? JSON.stringify(room.skillIds) : null,
         room.syncMemory === false ? 0 : 1,
         room.routineId ?? null,
         room.status,
@@ -696,6 +717,9 @@ export class AmDatabase {
       workspaceDir: String(row.workspace_dir),
       useWorktree: Boolean(row.use_worktree),
       syncMemory: row.sync_memory === undefined || row.sync_memory === null ? true : Boolean(row.sync_memory),
+      skillIds: row.skill_ids_json
+        ? (JSON.parse(String(row.skill_ids_json)) as string[])
+        : undefined,
       memberIds: JSON.parse(String(row.member_ids_json)) as string[],
       scheduleKind: row.schedule_kind as RoutineTask['scheduleKind'],
       scheduleValue: String(row.schedule_value),
@@ -727,16 +751,17 @@ export class AmDatabase {
     this.db
       .prepare(
         `INSERT INTO routines (
-          id, name, objective, workspace_dir, use_worktree, sync_memory, member_ids_json,
+          id, name, objective, workspace_dir, use_worktree, sync_memory, skill_ids_json, member_ids_json,
           schedule_kind, schedule_value, approval_policy, enabled,
           last_run_at, last_room_id, next_run_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           name=excluded.name,
           objective=excluded.objective,
           workspace_dir=excluded.workspace_dir,
           use_worktree=excluded.use_worktree,
           sync_memory=excluded.sync_memory,
+          skill_ids_json=excluded.skill_ids_json,
           member_ids_json=excluded.member_ids_json,
           schedule_kind=excluded.schedule_kind,
           schedule_value=excluded.schedule_value,
@@ -754,6 +779,7 @@ export class AmDatabase {
         routine.workspaceDir,
         routine.useWorktree ? 1 : 0,
         routine.syncMemory === false ? 0 : 1,
+        routine.skillIds && routine.skillIds.length > 0 ? JSON.stringify(routine.skillIds) : null,
         JSON.stringify(routine.memberIds),
         routine.scheduleKind,
         routine.scheduleValue,

@@ -37,6 +37,7 @@ import {
   syncSharedStateMd,
   withStateMdGuardWhenDisabled,
 } from './shared-memory.js';
+import { formatActiveSkillsPromptBlock, resolveActiveSkills } from './skills.js';
 import { buildWorkspaceSnapshot, captureWorkspaceDiffForReview } from './worktree.js';
 
 function summarizeLiveDetail(rawText: string, fallback: string): string {
@@ -677,6 +678,13 @@ export class RoomOrchestrator {
       : null;
     const roomAttachments = this.collectRoomAttachments(room.id);
     const workspaceSnapshot = await buildWorkspaceSnapshot(room.worktreePath || room.workspaceDir);
+    const activeSkills = await resolveActiveSkills({
+      roomSkillIds: room.skillIds,
+      inlineTexts: [room.objective, userFeedback],
+      workspaceDir: room.worktreePath || room.workspaceDir,
+      dataDir: this.db.dataDir,
+    });
+    const negotiateSkillsBlock = formatActiveSkillsPromptBlock(activeSkills, 'negotiate');
 
     try {
       this.postSystemMessage(
@@ -685,6 +693,10 @@ export class RoomOrchestrator {
           ? `收到你的调整意见，已召集 ${members.map((m) => m.name).join('、')} 按只读模式重新商量角色分工…`
           : `任务已发布！正在召集 **${members.map((m) => m.name).join('、')}**（共 ${members.length} 位成员${
               workspaceSnapshot ? '，已注入真实项目结构速览' : ''
+            }${
+              activeSkills.length > 0
+                ? `，已启用技能 ${activeSkills.map((s) => `\`$${s.id}\``).join('、')}`
+                : ''
             }${
               !syncEnabled
                 ? '，本次已设为不同步记忆'
@@ -713,6 +725,7 @@ export class RoomOrchestrator {
               sharedStateMd: sharedState?.content,
               attachments: roomAttachments,
               workspaceSnapshot,
+              skillsBlock: negotiateSkillsBlock,
             });
             const res = await this.invokeAgentToChat({
               room: room!,
@@ -819,6 +832,7 @@ export class RoomOrchestrator {
           userFeedback,
           previousPlan: room.plan,
           workspaceSnapshot,
+          skillsBlock: negotiateSkillsBlock,
         });
         const planRes = await this.invokeAgentToChat({
           room,
@@ -1489,6 +1503,16 @@ export class RoomOrchestrator {
             ? await readSharedStateMd(room.worktreePath || room.workspaceDir)
             : null;
           const roomAttachments = this.collectRoomAttachments(room.id);
+          const stepSkills = await resolveActiveSkills({
+            roomSkillIds: room.skillIds,
+            inlineTexts: [
+              room.objective,
+              steps[i].description,
+              ...recentUserNotes.map((m) => m.content),
+            ],
+            workspaceDir: room.worktreePath || room.workspaceDir,
+            dataDir: this.db.dataDir,
+          });
 
           const execPrompt = buildStepExecutionPrompt({
             room,
@@ -1501,6 +1525,7 @@ export class RoomOrchestrator {
             memories: workspaceMemories,
             sharedStateMd: sharedState?.content,
             attachments: roomAttachments,
+            skillsBlock: formatActiveSkillsPromptBlock(stepSkills, 'execute'),
             reworkFeedback,
           });
 
@@ -1573,6 +1598,7 @@ export class RoomOrchestrator {
             assigneeName: assignee.name,
             deliverableContent: result.content,
             gitDiffSummary,
+            skillsBlock: formatActiveSkillsPromptBlock(stepSkills, 'review'),
           });
           const reviewRes = await this.invokeAgentToChat({
             room,
@@ -1851,7 +1877,11 @@ export class RoomOrchestrator {
     content: string,
     triggerRenegotiate = false,
     attachments: AttachmentItem[] = [],
-    messageOverrides?: { modelOverride?: string; effortOverride?: ReasoningEffort },
+    messageOverrides?: {
+      modelOverride?: string;
+      effortOverride?: ReasoningEffort;
+      skillIds?: string[];
+    },
   ): Promise<ChatMessage> {
     const room = this.db.getRoom(roomId);
     if (!room) throw new Error('任务群不存在');
@@ -1859,6 +1889,12 @@ export class RoomOrchestrator {
     const cleanContent =
       content.trim() ||
       (attachments.length > 0 ? `分享了 ${attachments.length} 个参考文件 / 路径` : '');
+
+    const msgMeta: Record<string, unknown> = {};
+    if (attachments.length > 0) msgMeta.attachments = attachments;
+    if (messageOverrides?.skillIds && messageOverrides.skillIds.length > 0) {
+      msgMeta.skillIds = messageOverrides.skillIds;
+    }
 
     const userMsg: ChatMessage = {
       id: `msg_${nanoid(10)}`,
@@ -1869,7 +1905,7 @@ export class RoomOrchestrator {
       phase: room.status,
       kind: 'text',
       content: cleanContent,
-      metadata: attachments.length > 0 ? { attachments } : undefined,
+      metadata: Object.keys(msgMeta).length > 0 ? msgMeta : undefined,
       createdAt: new Date().toISOString(),
     };
     this.db.saveMessage(userMsg);
@@ -1996,6 +2032,13 @@ export class RoomOrchestrator {
             const followSharedState = followSyncEnabled
               ? await readSharedStateMd(latestRoom.worktreePath || latestRoom.workspaceDir)
               : null;
+            const turnSkills = await resolveActiveSkills({
+              roomSkillIds: latestRoom.skillIds,
+              overrideSkillIds: messageOverrides?.skillIds,
+              inlineTexts: [latestRoom.objective, cleanContent],
+              workspaceDir: latestRoom.worktreePath || latestRoom.workspaceDir,
+              dataDir: this.db.dataDir,
+            });
 
             const prompt = buildMentionReplyPrompt({
               room: latestRoom,
@@ -2008,6 +2051,7 @@ export class RoomOrchestrator {
               attachments: mergedAttachments,
               memories: followMemories,
               sharedStateMd: followSharedState?.content,
+              skillsBlock: formatActiveSkillsPromptBlock(turnSkills, 'execute'),
             });
 
             // 单条消息模型/推理临时覆盖仅在明确对单个目标发送时生效

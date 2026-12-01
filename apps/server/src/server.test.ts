@@ -780,3 +780,199 @@ test('三层模型覆盖与“首次商量分工、后续发言直接派单执�
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Skills 零拷贝多源发现、软链导入、新建与跨 CLI 协商/执行/$skill 动态注入', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'am-skills-test-'));
+  const dataDir = path.join(tmpDir, 'data');
+  const workspaceDir = path.join(tmpDir, 'repo');
+  const sharedSkillsRoot1 = path.join(tmpDir, 'global-agents-skills');
+  const sharedSkillsRoot2 = path.join(tmpDir, 'global-codex-skills');
+  const externalSkillDir = path.join(tmpDir, 'external-audit-skill', 'imported-audit');
+
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await fs.mkdir(path.join(sharedSkillsRoot1, 'dedup-craft'), { recursive: true });
+  await fs.mkdir(sharedSkillsRoot2, { recursive: true });
+  await fs.mkdir(externalSkillDir, { recursive: true });
+
+  await fs.writeFile(
+    path.join(sharedSkillsRoot1, 'dedup-craft', 'SKILL.md'),
+    '---\nname: Dedup Craft\ndescription: 跨目录同源技能去重测试\n---\n\nDEDUP_CRAFT_SOP_BODY\n',
+    'utf8',
+  );
+  // 在第二个全局目录建立同名软链接，验证零拷贝去重不会出现重复条目
+  await fs.symlink(
+    path.join(sharedSkillsRoot1, 'dedup-craft'),
+    path.join(sharedSkillsRoot2, 'dedup-craft'),
+    'dir',
+  );
+
+  await fs.writeFile(
+    path.join(externalSkillDir, 'SKILL.md'),
+    '---\nname: Imported Audit\ndescription: 外部软链导入审计规范\n---\n\nIMPORTED_AUDIT_SENTINEL_99\n',
+    'utf8',
+  );
+
+  const prevSkillsEnv = process.env.AM_SKILLS_DIRS;
+  process.env.AM_SKILLS_DIRS = [sharedSkillsRoot1, sharedSkillsRoot2].join(path.delimiter);
+
+  const srv = await createServer({ dataDir, enableScheduler: false });
+  try {
+    // 1. 测试多源扫描与软链去重
+    const list1 = await srv.app.inject({
+      method: 'GET',
+      url: `/api/skills?workspaceDir=${encodeURIComponent(workspaceDir)}`,
+    });
+    assert.equal(list1.statusCode, 200);
+    const initialSkills = list1.json().skills as Array<{ id: string; name: string }>;
+    assert.equal(initialSkills.filter((s) => s.id === 'dedup-craft').length, 1);
+
+    // 2. 测试在 AM 中直接新建自定义 Skill
+    const createRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/skills',
+      payload: {
+        name: 'Strict SOP',
+        slug: 'strict-sop',
+        description: '严格交付标准测试技能',
+        bodyMarkdown: '必须输出 STRICT_SOP_SENTINEL_42 标记。',
+        shareToGlobalAgents: false,
+      },
+    });
+    assert.equal(createRes.statusCode, 201);
+    assert.equal(createRes.json().skill.id, 'strict-sop');
+
+    // 3. 测试零拷贝软链导入外部本地技能目录
+    const importRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/skills/import-path',
+      payload: { path: externalSkillDir },
+    });
+    assert.equal(importRes.statusCode, 201);
+    assert.equal(importRes.json().skill.id, 'imported-audit');
+
+    const detailRes = await srv.app.inject({
+      method: 'GET',
+      url: '/api/skills/imported-audit',
+    });
+    assert.equal(detailRes.statusCode, 200);
+    assert.ok(String(detailRes.json().skill.content).includes('IMPORTED_AUDIT_SENTINEL_99'));
+
+    // 4. 注册一个记录收到的 Prompt 特征的模拟 CLI 成员，验证协商、执行与 $skill 单条调用全链路注入
+    const promptLogPath = path.join(tmpDir, 'received-prompts.jsonl');
+    const botScript = `
+      const fs = require('node:fs');
+      const args = process.argv.slice(1);
+      const p = args[args.length - 1] || '';
+      fs.appendFileSync(${JSON.stringify(promptLogPath)}, JSON.stringify({ prompt: p }) + '\\n', 'utf8');
+      if (p.includes('只输出一个合法的 JSON 对象')) {
+        console.log(JSON.stringify({
+          summary: '按技能 SOP 执行方案',
+          rationale: '已对齐技能规范',
+          roles: [{ agentId: 'skill-bot', agentName: 'SkillBot', roleTitle: '全栈执行', responsibilities: '按技能交付', writeAccess: 'workspace_write' }],
+          steps: [{ title: '落地核心功能', description: '依据绑定的技能标准执行', assigneeAgentId: 'skill-bot', writeAccess: 'workspace_write', expectedDeliverable: '报告' }]
+        }));
+      } else if (p.includes('IMPORTED_AUDIT_SENTINEL_99')) {
+        console.log('已按 $imported-audit 完成专项复核');
+      } else {
+        console.log('已按 strict-sop 交付成果');
+      }
+    `;
+
+    const agentRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/agents',
+      payload: {
+        name: 'SkillBot',
+        slug: 'skill-bot',
+        protocol: 'cli',
+        command: process.execPath,
+        args: ['-e', botScript, '--', '{{prompt}}'],
+        promptMode: 'arg',
+        outputParser: 'plain_text',
+        capabilities: {
+          summary: '技能验证机器人',
+          strengths: ['SOP'],
+          canEditFiles: true,
+          canRunCommands: true,
+          speedTier: 'fast',
+        },
+      },
+    });
+    assert.equal(agentRes.statusCode, 201);
+    const botId = agentRes.json().agent.id as string;
+
+    const roomRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/rooms',
+      payload: {
+        title: '技能驱动协作群',
+        objective: '完成模块化交付',
+        workspaceDir,
+        syncMemory: false,
+        skillIds: ['strict-sop'],
+        memberIds: [botId],
+      },
+    });
+    assert.equal(roomRes.statusCode, 201);
+    const roomId = roomRes.json().room.id as string;
+    assert.deepEqual(roomRes.json().room.skillIds, ['strict-sop']);
+
+    await waitForRoomStatus(async () => srv.db.getRoom(roomId)!.status, 'pending_approval');
+    await srv.app.inject({ method: 'POST', url: `/api/rooms/${roomId}/approve`, payload: {} });
+    await waitForRoomStatus(async () => srv.db.getRoom(roomId)!.status, 'completed');
+
+    // 验证协商与执行阶段的提示词均已自动注入 strict-sop 的 SOP 正文
+    const logsAfterExec = (await fs.readFile(promptLogPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { prompt: string });
+    assert.ok(logsAfterExec.length >= 3);
+    assert.ok(logsAfterExec.every((entry) => entry.prompt.includes('STRICT_SOP_SENTINEL_42')));
+
+    // 5. 在群聊直接发话带 $imported-audit 点名调用，无需重议分工即可动态注入新技能 SOP！
+    const msgRes = await srv.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/messages`,
+      payload: {
+        content: '@skill-bot 请结合 $imported-audit 做一次增量审计',
+      },
+    });
+    assert.equal(msgRes.statusCode, 200);
+
+    const deadline = Date.now() + 8_000;
+    let sawAuditReply = false;
+    while (Date.now() < deadline) {
+      const msgs = srv.db.listMessages(roomId);
+      if (msgs.some((m) => m.senderType === 'agent' && m.content.includes('已按 $imported-audit 完成专项复核'))) {
+        sawAuditReply = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.equal(sawAuditReply, true);
+
+    // 6. 验证更新房间常驻技能与移除自建技能接口
+    const patchSkillsRes = await srv.app.inject({
+      method: 'PATCH',
+      url: `/api/rooms/${roomId}/skills`,
+      payload: { skillIds: ['dedup-craft', 'imported-audit'] },
+    });
+    assert.equal(patchSkillsRes.statusCode, 200);
+    assert.deepEqual(patchSkillsRes.json().room.skillIds, ['dedup-craft', 'imported-audit']);
+
+    const delSkillRes = await srv.app.inject({
+      method: 'DELETE',
+      url: '/api/skills/strict-sop',
+    });
+    assert.equal(delSkillRes.statusCode, 200);
+  } finally {
+    if (prevSkillsEnv === undefined) {
+      delete process.env.AM_SKILLS_DIRS;
+    } else {
+      process.env.AM_SKILLS_DIRS = prevSkillsEnv;
+    }
+    await srv.app.close();
+    srv.db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

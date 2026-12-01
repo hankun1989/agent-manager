@@ -4,6 +4,7 @@ import type {
   CreateRoomInput,
   ReasoningEffort,
   RoomMemberModelChoice,
+  SkillSummary,
 } from '@am/shared';
 import {
   Brain,
@@ -15,6 +16,7 @@ import {
   Rocket,
   Upload,
   Users,
+  Wand2,
   X,
 } from 'lucide-react';
 import { useRef, useState } from 'react';
@@ -23,21 +25,32 @@ import { processDataTransfer, processFileList } from '../attachments';
 import { AgentAvatar } from './AgentAvatar';
 import { AttachmentList } from './AttachmentList';
 import { ModelPicker } from './ModelPicker';
+import { SkillPickerPopover } from './SkillPickerPopover';
 
 interface Props {
   agents: AgentConfig[];
+  skills?: SkillSummary[];
   defaultWorkspaceDir: string;
+  onOpenSkillsModal?: () => void;
   onClose: () => void;
   onCreate: (input: CreateRoomInput) => Promise<void>;
 }
 
-export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate }: Props) {
+export function CreateRoomModal({
+  agents,
+  skills = [],
+  defaultWorkspaceDir,
+  onOpenSkillsModal,
+  onClose,
+  onCreate,
+}: Props) {
   const visibleAgents = agents.filter((a) => a.enabled);
   const [title, setTitle] = useState('');
   const [objective, setObjective] = useState('');
   const [workspaceDir, setWorkspaceDir] = useState(defaultWorkspaceDir === '/' ? '' : defaultWorkspaceDir);
   const [useWorktree, setUseWorktree] = useState(false);
   const [syncMemory, setSyncMemory] = useState(true);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [executionEffort, setExecutionEffort] = useState<ReasoningEffort>('auto');
   const [memberModels, setMemberModels] = useState<Record<string, RoomMemberModelChoice>>({});
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
@@ -155,6 +168,7 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
         workspaceDir: workspaceDir.trim(),
         useWorktree: useWorktree && Boolean(workspaceDir.trim()),
         syncMemory,
+        skillIds: selectedSkillIds.length > 0 ? selectedSkillIds : undefined,
         executionEffort: executionEffort === 'auto' ? undefined : executionEffort,
         memberModelChoices:
           Object.keys(filteredMemberModels).length > 0 ? filteredMemberModels : undefined,
@@ -172,7 +186,7 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2F241D]/35 backdrop-blur-xs p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop backdrop-blur-xs p-4">
       <div
         onDragEnter={(e) => {
           e.preventDefault();
@@ -185,12 +199,12 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
           if (dragDepthRef.current === 0) setDragging(false);
         }}
         onDrop={(e) => void handleDrop(e)}
-        className="relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-[#E6DBCD] bg-[#FCF9F4] shadow-[0_24px_60px_rgba(80,55,30,0.18)]"
+        className="relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-am-border-strong bg-am-popover shadow-am-popover"
       >
         {dragging && (
-          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center border-2 border-dashed border-[#E07A48] bg-[#FFF4EB]/92 backdrop-blur-xs">
-            <Upload className="h-9 w-9 text-[#D46535]" />
-            <div className="mt-2 text-sm font-semibold text-[#BF5322]">
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center border-2 border-dashed border-am-accent bg-am-surface/95">
+            <Upload className="h-9 w-9 text-am-accent" />
+            <div className="mt-2 text-sm font-semibold text-am-ink">
               松手即可添加参考文件 / 照片 / 表格 / 文件夹
             </div>
           </div>
@@ -218,14 +232,15 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
           }}
         />
 
-        <div className="flex items-center justify-between border-b border-[#EAE0D3] bg-[#F5EFE5] px-6 py-4">
-          <div className="flex items-center gap-2 text-base font-semibold text-[#2E221B]">
-            <Users className="h-4 w-4 text-[#D96B38]" />
+        <div className="flex items-center justify-between border-b border-am-border bg-am-sidebar px-6 py-4">
+          <div className="flex items-center gap-2 text-base font-semibold text-am-ink">
+            <Users className="h-4 w-4 text-am-accent" />
             拉一个新协作群 · 大家坐下来商量
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-xl p-1.5 text-[#7A6555] hover:bg-[#EAE0D3] hover:text-[#2E221B]"
+            className="rounded-xl p-1.5 text-am-muted hover:bg-am-subtle hover:text-am-ink"
           >
             <X className="h-4 w-4" />
           </button>
@@ -233,59 +248,59 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
 
         <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
           {error && (
-            <div className="rounded-2xl border border-[#F3C2C2] bg-[#FFF2F2] px-3.5 py-2 text-xs text-[#B83B3B]">
+            <div className="rounded-2xl border border-am-danger/30 bg-am-danger-soft px-3.5 py-2 text-xs text-am-danger">
               {error}
             </div>
           )}
 
           <label className="block space-y-1.5 text-xs">
-            <span className="font-semibold text-[#4A3A2E]">这次想一起做什么？ *</span>
+            <span className="font-semibold text-am-soft">这次想一起做什么？ *</span>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="例如：做一个孩子喜欢的趣味识字小游戏 / 重构博客搜索模块"
-              className="w-full rounded-2xl border border-[#E2D6C7] bg-white px-3.5 py-2.5 text-sm text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:outline-none"
+              className="w-full rounded-2xl border border-am-border-strong bg-am-surface px-3.5 py-2.5 text-sm text-am-ink placeholder-am-muted focus:border-am-accent focus:outline-none"
             />
           </label>
 
           <label className="block space-y-1.5 text-xs">
-            <span className="font-semibold text-[#4A3A2E]">详细想法与目标（大家会据此自荐角色并分工）*</span>
+            <span className="font-semibold text-am-soft">详细想法与目标（大家会据此自荐角色并分工）*</span>
             <textarea
               rows={4}
               value={objective}
               onChange={(e) => setObjective(e.target.value)}
               placeholder="把你的目标、面向人群、技术偏好或验收标准告诉大家。建群后大家会先在群里商量谁干哪一环，等你点头拍板再开干。"
-              className="w-full resize-none rounded-2xl border border-[#E2D6C7] bg-white px-3.5 py-2.5 text-sm text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:outline-none"
+              className="w-full resize-none rounded-2xl border border-am-border-strong bg-am-surface px-3.5 py-2.5 text-sm text-am-ink placeholder-am-muted focus:border-am-accent focus:outline-none"
             />
           </label>
 
           {/* 初始附件与本机路径引用区（支持拖放文件/照片/表格/文件夹） */}
           <div className="space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-[#4A3A2E]">
+              <span className="font-semibold text-am-soft">
                 参考资料（可直接拖入文件 / 照片 / 表格 / 文件夹，或引用路径）
               </span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-2.5 py-1 text-[11px] text-[#4A3A2E] hover:bg-[#F5EFE6]"
+                  className="flex items-center gap-1 rounded-xl border border-am-border-strong bg-am-surface px-2.5 py-1 text-[11px] text-am-soft hover:bg-am-subtle hover:text-am-ink"
                 >
-                  <Paperclip className="h-3 w-3 text-[#D96B38]" /> 文件/照片/表格
+                  <Paperclip className="h-3 w-3 text-am-accent" /> 文件/照片/表格
                 </button>
                 <button
                   type="button"
                   onClick={() => folderInputRef.current?.click()}
-                  className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-2.5 py-1 text-[11px] text-[#4A3A2E] hover:bg-[#F5EFE6]"
+                  className="flex items-center gap-1 rounded-xl border border-am-border-strong bg-am-surface px-2.5 py-1 text-[11px] text-am-soft hover:bg-am-subtle hover:text-am-ink"
                 >
-                  <FolderPlus className="h-3 w-3 text-[#C97612]" /> 文件夹
+                  <FolderPlus className="h-3 w-3 text-am-warn" /> 文件夹
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowPathInput((v) => !v)}
-                  className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-2.5 py-1 text-[11px] text-[#4A3A2E] hover:bg-[#F5EFE6]"
+                  className="flex items-center gap-1 rounded-xl border border-am-border-strong bg-am-surface px-2.5 py-1 text-[11px] text-am-soft hover:bg-am-subtle hover:text-am-ink"
                 >
-                  <Link2 className="h-3 w-3 text-[#35855E]" /> 引用路径
+                  <Link2 className="h-3 w-3 text-am-ok" /> 引用路径
                 </button>
               </div>
             </div>
@@ -302,20 +317,20 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
                     }
                   }}
                   placeholder="粘贴本机路径，如 ~/Desktop/数据表.xlsx 或 /Users/you/docs，回车添加"
-                  className="flex-1 rounded-xl border border-[#DFD2C1] bg-white px-3 py-1.5 font-mono text-xs text-[#2E221B] placeholder-[#A59283] focus:border-[#E07A48] focus:outline-none"
+                  className="flex-1 rounded-xl border border-am-border-strong bg-am-surface px-3 py-1.5 font-mono text-xs text-am-ink placeholder-am-muted focus:border-am-accent focus:outline-none"
                 />
                 <button
                   type="button"
                   disabled={uploading || !pathDraft.trim()}
                   onClick={() => void handleAddPathRef()}
-                  className="rounded-xl bg-[#3F8E68] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-40"
+                  className="am-btn-sage rounded-xl px-3 py-1.5 text-[11px] font-semibold disabled:opacity-40"
                 >
                   引用
                 </button>
               </div>
             )}
 
-            {uploading && <div className="text-[11px] text-[#C85A2B]">正在解析并添加附件…</div>}
+            {uploading && <div className="text-[11px] text-am-accent">正在解析并添加附件…</div>}
             <AttachmentList
               items={attachments}
               compact
@@ -324,8 +339,8 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
           </div>
 
           <div className="space-y-2 text-xs">
-            <span className="flex items-center gap-1.5 font-semibold text-[#4A3A2E]">
-              <FolderOpen className="h-3.5 w-3.5 text-[#8A7565]" />
+            <span className="flex items-center gap-1.5 font-semibold text-am-soft">
+              <FolderOpen className="h-3.5 w-3.5 text-am-muted" />
               绑定本地项目文件夹（可选，纯策划/脑暴可留空）
             </span>
             <div className="flex gap-2">
@@ -333,43 +348,43 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
                 value={workspaceDir}
                 onChange={(e) => setWorkspaceDir(e.target.value)}
                 placeholder="例如：/Users/yourname/Projects/my-app（留空则纯方案协作）"
-                className="flex-1 rounded-2xl border border-[#E2D6C7] bg-white px-3.5 py-2 font-mono text-xs text-[#3A2B20] placeholder-[#A59283] focus:border-[#E07A48] focus:outline-none"
+                className="flex-1 rounded-2xl border border-am-border-strong bg-am-surface px-3.5 py-2 font-mono text-xs text-am-ink placeholder-am-muted focus:border-am-accent focus:outline-none"
               />
               {window.amDesktop?.isElectron && (
                 <button
                   type="button"
                   onClick={() => void handlePickDir()}
-                  className="rounded-2xl border border-[#DFD2C1] bg-[#F5EFE6] px-3.5 py-2 text-xs font-medium text-[#4A3A2E] hover:bg-[#EBE1D3]"
+                  className="rounded-2xl border border-am-border-strong bg-am-subtle px-3.5 py-2 text-xs font-medium text-am-soft hover:bg-am-hover hover:text-am-ink"
                 >
                   选择目录
                 </button>
               )}
             </div>
             {workspaceDir.trim() && (
-              <label className="flex cursor-pointer items-center gap-2 rounded-2xl border border-[#E6DBCD] bg-[#FAF4EB] px-3 py-2 text-[11px] text-[#5A483B]">
+              <label className="flex cursor-pointer items-center gap-2 rounded-2xl border border-am-border bg-am-subtle/70 px-3 py-2 text-[11px] text-am-soft">
                 <input
                   type="checkbox"
                   checked={useWorktree}
                   onChange={(e) => setUseWorktree(e.target.checked)}
                 />
-                <GitBranch className="h-3.5 w-3.5 text-[#35855E]" />
+                <GitBranch className="h-3.5 w-3.5 text-am-ok" />
                 <span>
                   开启独立 <strong>Git Worktree 隔离</strong>（自动切出隔离分支，完结后可在右侧 Diff 预览并一键合并）
                 </span>
               </label>
             )}
 
-            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl border border-[#E6DBCD] bg-[#FAF4EB] px-3 py-2 text-[11px] text-[#5A483B]">
+            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl border border-am-border bg-am-subtle/70 px-3 py-2 text-[11px] text-am-soft">
               <span className="flex items-center gap-2">
                 <input
                   type="checkbox"
                   checked={syncMemory}
                   onChange={(e) => setSyncMemory(e.target.checked)}
                 />
-                <Brain className="h-3.5 w-3.5 text-[#35855E]" />
+                <Brain className="h-3.5 w-3.5 text-am-ok" />
                 <span>
                   <strong>同步共享记忆</strong>（与 Codex / Antigravity / T3 互通{' '}
-                  <code className="rounded bg-white/80 px-1 font-mono text-[10px]">
+                  <code className="rounded bg-am-surface px-1 font-mono text-[10px] text-am-ink">
                     docs/memory/STATE.md
                   </code>
                   ；取消勾选则本次无痕不同步）
@@ -378,22 +393,59 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
               <span
                 className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                   syncMemory
-                    ? 'bg-[#E5F5EC] text-[#266B4C]'
-                    : 'bg-[#EFE6D9] text-[#7A6555]'
+                    ? 'bg-am-ok-soft text-am-ok'
+                    : 'bg-am-surface text-am-muted'
                 }`}
               >
                 {syncMemory ? '已开启' : '不同步'}
               </span>
             </label>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E6DBCD] bg-[#FAF4EB] px-3 py-2 text-[11px] text-[#5A483B]">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-am-border bg-am-subtle/70 px-3 py-2 text-[11px] text-am-soft">
+              <span className="flex items-center gap-1.5">
+                <Wand2 className="h-3.5 w-3.5 text-am-accent" />
+                <span>
+                  <strong>挂载专业技能 Skills</strong>（可选：让群内全体成员按标准 SOP 拆解分工与交付）
+                </span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {selectedSkillIds.map((sid) => (
+                  <button
+                    key={sid}
+                    type="button"
+                    onClick={() =>
+                      setSelectedSkillIds((prev) => prev.filter((item) => item !== sid))
+                    }
+                    className="inline-flex items-center gap-1 rounded-md bg-am-accent-soft px-2 py-0.5 font-mono text-[10.5px] font-medium text-am-accent"
+                    title="点击移除该技能"
+                  >
+                    ${sid}
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                ))}
+                <SkillPickerPopover
+                  skills={skills}
+                  selectedIds={selectedSkillIds}
+                  onToggleRoomSkill={(sid) =>
+                    setSelectedSkillIds((prev) =>
+                      prev.includes(sid) ? prev.filter((x) => x !== sid) : [...prev, sid],
+                    )
+                  }
+                  onOpenManageModal={() => {
+                    onOpenSkillsModal?.();
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-am-border bg-am-subtle/70 px-3 py-2 text-[11px] text-am-soft">
               <span>
                 <strong>执行与审查推理深度</strong>（协商阶段自动轻量提速，拍板开工后按此档位调度）
               </span>
               <select
                 value={executionEffort}
                 onChange={(e) => setExecutionEffort(e.target.value as ReasoningEffort)}
-                className="rounded-xl border border-[#DFD2C1] bg-white px-2.5 py-1 text-xs font-medium text-[#3A2B20]"
+                className="rounded-xl border border-am-border-strong bg-am-surface px-2.5 py-1 text-xs font-medium text-am-ink"
               >
                 <option value="auto">均衡自适应（沿用成员默认）</option>
                 <option value="high">深度攻坚（全员拉升至 High）</option>
@@ -404,16 +456,16 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
 
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-[#4A3A2E]">
+              <span className="font-semibold text-am-soft">
                 邀请进群的小伙伴（已选 {selectedIds.length} 位）
               </span>
               {selectedIds.length > 0 && (
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[#7A6555]">方案整理员：</span>
+                  <span className="text-am-muted">方案整理员：</span>
                   <select
                     value={facilitatorId}
                     onChange={(e) => setFacilitatorId(e.target.value)}
-                    className="rounded-xl border border-[#E2D6C7] bg-white px-2.5 py-1 text-xs text-[#3A2B20]"
+                    className="rounded-xl border border-am-border-strong bg-am-surface px-2.5 py-1 text-xs text-am-ink"
                   >
                     {visibleAgents
                       .filter((a) => selectedIds.includes(a.id))
@@ -428,7 +480,7 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
             </div>
 
             {visibleAgents.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-[#E6B88A] bg-[#FFF7ED] p-4 text-xs text-[#A8591C]">
+              <div className="rounded-2xl border border-dashed border-am-warn/40 bg-am-warn-soft p-4 text-xs text-am-warn">
                 当前没有启用的 CLI 成员。请先打开「管理本机 CLI」启用或添加至少一个工具。
               </div>
             ) : (
@@ -442,37 +494,37 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
                       onClick={() => toggleMember(a.id)}
                       className={`flex items-start gap-3 rounded-2xl border p-3 text-left transition ${
                         active
-                          ? 'border-[#E07A48] bg-[#FFF4EB] ring-2 ring-[#E07A48]/20'
-                          : 'border-[#EAE0D3] bg-white hover:border-[#D9C9B6]'
+                          ? 'border-am-accent/50 bg-am-accent-soft ring-2 ring-am-accent/15'
+                          : 'border-am-border bg-am-surface hover:border-am-border-strong'
                       }`}
                     >
                       <AgentAvatar agent={a} size="md" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1">
-                          <span className="text-sm font-semibold text-[#2E221B]">{a.name}</span>
+                          <span className="text-sm font-semibold text-am-ink">{a.name}</span>
                           <div className="flex items-center gap-1">
                             {a.healthStatus === 'ok' && (
-                              <span className="rounded-md bg-[#E8F6EE] px-1.5 py-0.5 text-[10px] font-semibold text-[#2B7351]">
+                              <span className="rounded-md bg-am-ok-soft px-1.5 py-0.5 text-[10px] font-semibold text-am-ok">
                                 可用
                               </span>
                             )}
                             {a.healthStatus === 'error' && (
-                              <span className="rounded-md bg-[#FFF0F0] px-1.5 py-0.5 text-[10px] font-semibold text-[#C94B4B]">
+                              <span className="rounded-md bg-am-danger-soft px-1.5 py-0.5 text-[10px] font-semibold text-am-danger">
                                 需登录
                               </span>
                             )}
-                            <span className="rounded-md bg-[#F4ECE0] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#7A6555]">
+                            <span className="rounded-md bg-am-subtle px-1.5 py-0.5 text-[10px] font-semibold uppercase text-am-muted">
                               {a.protocol}
                             </span>
                           </div>
                         </div>
-                        <p className="mt-0.5 line-clamp-2 text-[11px] text-[#6E5B4D]">
+                        <p className="mt-0.5 line-clamp-2 text-[11px] text-am-soft">
                           {a.capabilities.summary}
                         </p>
                         {active && (
                           <div
                             onClick={(e) => e.stopPropagation()}
-                            className="mt-2 flex items-center gap-1.5 border-t border-[#F0DFCE] pt-1.5 text-[10px] text-[#7A6555]"
+                            className="mt-2 flex items-center gap-1.5 border-t border-am-border pt-1.5 text-[10px] text-am-muted"
                           >
                             <span className="shrink-0">本群模型:</span>
                             <ModelPicker
@@ -501,17 +553,19 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[#EAE0D3] bg-[#F5EFE5] px-6 py-3.5">
+        <div className="flex items-center justify-end gap-2 border-t border-am-border bg-am-sidebar px-6 py-3.5">
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-2xl border border-[#DFD2C1] bg-white px-4 py-2 text-xs font-medium text-[#5A483B] hover:bg-[#FAF5EC]"
+            className="rounded-2xl border border-am-border-strong bg-am-surface px-4 py-2 text-xs font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
           >
             取消
           </button>
           <button
+            type="button"
             onClick={() => void handleSubmit()}
             disabled={submitting || visibleAgents.length === 0}
-            className="flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-5 py-2 text-xs font-semibold text-white shadow-md shadow-[#E07A48]/25 hover:opacity-95 disabled:opacity-50"
+            className="am-btn-primary flex items-center gap-1.5 rounded-2xl px-5 py-2 text-xs font-semibold disabled:opacity-50"
           >
             <Rocket className="h-3.5 w-3.5" />
             {submitting ? '正在拉群…' : '建群并召集大家商量分工'}

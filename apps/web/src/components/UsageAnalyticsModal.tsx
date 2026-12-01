@@ -51,22 +51,22 @@ const DIAG_META: Record<
   ok: {
     label: '正常命中',
     short: 'OK',
-    badgeClass: 'bg-[#E7F7EE] text-[#23704A] border-[#C4E8D4]',
+    badgeClass: 'bg-am-ok-soft text-am-ok border-am-ok/30',
   },
   cache_cleared: {
     label: '缓存清零 (Cleared)',
     short: '清零',
-    badgeClass: 'bg-[#FFEAEA] text-[#B83B3B] border-[#F5C6C6]',
+    badgeClass: 'bg-am-danger-soft text-am-danger border-am-danger/30',
   },
   cache_dropped: {
     label: '命中骤降 (Dropped)',
     short: '骤降',
-    badgeClass: 'bg-[#FFF0E3] text-[#C25624] border-[#F2CCA8]',
+    badgeClass: 'bg-am-accent-soft text-am-accent border-am-accent/30',
   },
   cache_missed: {
     label: '大额未中 (Missed)',
     short: '未命中',
-    badgeClass: 'bg-[#FEF5E2] text-[#AD6814] border-[#F2DA9E]',
+    badgeClass: 'bg-am-warn-soft text-am-warn border-am-warn/30',
   },
 };
 
@@ -525,41 +525,41 @@ export function UsageAnalyticsModal({
 
   const getHeatCellClass = (tokens: number, calls: number, future: boolean) => {
     if (future) return 'bg-transparent';
-    if (calls === 0 || tokens === 0) return 'bg-[#EFE7DC]';
+    if (calls === 0 || tokens === 0) return 'bg-am-subtle';
     const ratio = activityCharts.maxHeatTokens > 0 ? tokens / activityCharts.maxHeatTokens : 0;
-    if (ratio < 0.2) return 'bg-[#F8D5BA]';
-    if (ratio < 0.45) return 'bg-[#F1AE80]';
-    if (ratio < 0.75) return 'bg-[#E27D47]';
-    return 'bg-[#BF501F]';
+    if (ratio < 0.2) return 'bg-emerald-200 dark:bg-emerald-950';
+    if (ratio < 0.45) return 'bg-emerald-300 dark:bg-emerald-800';
+    if (ratio < 0.75) return 'bg-emerald-500 dark:bg-emerald-600';
+    return 'bg-emerald-700 dark:bg-emerald-400';
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2B1F17]/40 p-4 backdrop-blur-xs">
-      <div className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-[#E5D7C6] bg-[#FAF6F0] shadow-[0_24px_72px_rgba(65,40,20,0.28)]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-am-backdrop p-4 backdrop-blur-xs">
+      <div className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-am-border-strong bg-am-canvas shadow-am-popover">
         {/* 顶栏：标题 + CLI 过滤组 + 时间窗分段 + 刷新/关闭 */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6DBCD] bg-white/95 px-6 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-am-border bg-am-sidebar px-6 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#E07A48] to-[#C85A2B] text-white shadow-xs">
+            <div className="am-btn-primary flex h-8 w-8 items-center justify-center rounded-xl">
               <BarChart3 className="h-4 w-4" />
             </div>
-            <h2 className="text-base font-bold tracking-tight text-[#2E221B]">
+            <h2 className="text-base font-bold tracking-tight text-am-ink">
               用量洞察与活动看板
             </h2>
-            <span className="rounded-xl border border-[#E5D8C8] bg-[#FAF5EC] px-2.5 py-0.5 text-[11px] font-medium text-[#7A6555]">
+            <span className="rounded-xl border border-am-border bg-am-surface px-2.5 py-0.5 text-[11px] font-medium text-am-muted">
               本地只读统计 · 零付费 API
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {/* CLI 来源筛选组 */}
-            <div className="flex max-w-md items-center gap-1 overflow-x-auto rounded-2xl border border-[#E6DBCD] bg-[#FAF5EC] p-1 text-xs">
+            <div className="flex max-w-md items-center gap-1 overflow-x-auto rounded-2xl border border-am-border bg-am-subtle p-1 text-xs">
               <button
                 type="button"
                 onClick={() => setAgentFilter('all')}
                 className={`shrink-0 rounded-xl px-2.5 py-1 font-semibold transition ${
                   agentFilter === 'all'
-                    ? 'bg-white text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
-                    : 'text-[#6E5B4D] hover:text-[#2E221B]'
+                    ? 'bg-am-surface text-am-ink shadow-2xs ring-1 ring-am-border-strong'
+                    : 'text-am-muted hover:text-am-ink'
                 }`}
               >
                 全部成员
@@ -571,8 +571,8 @@ export function UsageAnalyticsModal({
                   onClick={() => setAgentFilter(a.id)}
                   className={`shrink-0 rounded-xl px-2.5 py-1 font-medium transition ${
                     agentFilter === a.id
-                      ? 'bg-white font-semibold text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
-                      : 'text-[#6E5B4D] hover:text-[#2E221B]'
+                      ? 'bg-am-surface font-semibold text-am-ink shadow-2xs ring-1 ring-am-border-strong'
+                      : 'text-am-muted hover:text-am-ink'
                   }`}
                 >
                   {a.name}
@@ -581,7 +581,7 @@ export function UsageAnalyticsModal({
             </div>
 
             {/* 时间窗分段器 */}
-            <div className="flex items-center gap-0.5 rounded-2xl border border-[#E6DBCD] bg-[#FAF5EC] p-1 text-xs">
+            <div className="flex items-center gap-0.5 rounded-2xl border border-am-border bg-am-subtle p-1 text-xs">
               {(
                 [
                   ['today', '今天'],
@@ -597,8 +597,8 @@ export function UsageAnalyticsModal({
                   onClick={() => setTimeRange(k)}
                   className={`rounded-xl px-2.5 py-1 font-medium transition ${
                     timeRange === k
-                      ? 'bg-white font-semibold text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
-                      : 'text-[#6E5B4D] hover:text-[#2E221B]'
+                      ? 'bg-am-surface font-semibold text-am-ink shadow-2xs ring-1 ring-am-border-strong'
+                      : 'text-am-muted hover:text-am-ink'
                   }`}
                 >
                   {label}
@@ -610,7 +610,7 @@ export function UsageAnalyticsModal({
               type="button"
               onClick={() => void reload()}
               disabled={loading}
-              className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-3 py-1.5 text-xs font-medium text-[#4A3A2E] hover:bg-[#FAF5EC]"
+              className="flex items-center gap-1 rounded-xl border border-am-border-strong bg-am-surface px-3 py-1.5 text-xs font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               刷新
@@ -618,7 +618,7 @@ export function UsageAnalyticsModal({
             <button
               type="button"
               onClick={onClose}
-              className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-3 py-1.5 text-xs font-semibold text-[#4A3A2E] hover:bg-[#FFF0E3] hover:text-[#C85A2B]"
+              className="flex items-center gap-1 rounded-xl border border-am-border-strong bg-am-surface px-3 py-1.5 text-xs font-semibold text-am-soft hover:bg-am-subtle hover:text-am-ink"
             >
               <X className="h-3.5 w-3.5" />
               关闭
@@ -627,7 +627,7 @@ export function UsageAnalyticsModal({
         </div>
 
         {/* 二级 5-Tab 导航栏 */}
-        <div className="flex items-center gap-6 border-b border-[#E6DBCD] bg-white/80 px-6 text-xs font-semibold">
+        <div className="flex items-center gap-6 border-b border-am-border bg-am-sidebar/70 px-6 text-xs font-semibold">
           {(
             [
               ['overview', '全局洞察'],
@@ -644,17 +644,17 @@ export function UsageAnalyticsModal({
                 type="button"
                 onClick={() => setTab(key)}
                 className={`relative flex items-center gap-1.5 py-3 transition ${
-                  active ? 'text-[#C85A2B]' : 'text-[#6E5B4D] hover:text-[#2E221B]'
+                  active ? 'text-am-ink' : 'text-am-muted hover:text-am-ink'
                 }`}
               >
                 <span>{label}</span>
                 {key === 'requests' && kpi.anomalyCount > 0 && (
-                  <span className="rounded-full bg-[#FFE4DC] px-1.5 py-0.5 text-[10px] font-bold text-[#C84B2B]">
+                  <span className="rounded-full bg-am-danger-soft px-1.5 py-0.5 text-[10px] font-bold text-am-danger">
                     {kpi.anomalyCount}
                   </span>
                 )}
                 {active && (
-                  <span className="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-[#E07A48]" />
+                  <span className="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-am-accent" />
                 )}
               </button>
             );
@@ -666,12 +666,12 @@ export function UsageAnalyticsModal({
           {tab === 'overview' && (
             <>
               {/* 5h 与 7d 通道活跃脉搏双卡 */}
-              <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
+              <div className="am-paper-card rounded-2xl p-4">
                 <div className="mb-3 flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#2E221B]">
+                  <span className="text-xs font-bold text-am-ink">
                     近 5 小时与近 7 天本机通道活跃分布
                   </span>
-                  <span className="text-[11px] text-[#8C7767]">
+                  <span className="text-[11px] text-am-muted">
                     近 5h 共 {data?.recent5hCalls ?? 0} 轮调用 ·{' '}
                     {formatCompactTokens(data?.recent5hTokens ?? 0)} Tokens
                   </span>
@@ -680,44 +680,44 @@ export function UsageAnalyticsModal({
                   {pulsePools.map((pool, idx) => (
                     <div
                       key={pool.key}
-                      className="space-y-2.5 rounded-xl border border-[#EFE6D9] bg-[#FCF9F4] p-3.5"
+                      className="space-y-2.5 rounded-xl border border-am-border bg-am-subtle/60 p-3.5"
                     >
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-[#3A2B20]">{pool.title}</span>
-                        <span className="font-mono text-[11px] text-[#8C7767]">
+                        <span className="font-semibold text-am-ink">{pool.title}</span>
+                        <span className="font-mono text-[11px] text-am-muted">
                           {pool.calls} 轮
                         </span>
                       </div>
                       <div>
-                        <div className="mb-1 flex justify-between text-[11px] text-[#6E5B4D]">
+                        <div className="mb-1 flex justify-between text-[11px] text-am-soft">
                           <span>近 5h 负载占比 ({formatCompactTokens(pool.h5Tok)})</span>
-                          <span className="font-mono font-bold text-[#2E221B]">
+                          <span className="font-mono font-bold text-am-ink">
                             {pool.h5Share}%
                           </span>
                         </div>
-                        <div className="h-2 overflow-hidden rounded-full bg-[#EDE3D5]">
+                        <div className="h-2 overflow-hidden rounded-full bg-am-hover">
                           <div
                             className="h-full rounded-full transition-all"
                             style={{
                               width: `${pool.h5Share}%`,
-                              backgroundColor: idx === 0 ? '#E07A48' : '#3F8E68',
+                              backgroundColor: idx === 0 ? '#E07A48' : '#10B981',
                             }}
                           />
                         </div>
                       </div>
                       <div>
-                        <div className="mb-1 flex justify-between text-[11px] text-[#6E5B4D]">
+                        <div className="mb-1 flex justify-between text-[11px] text-am-soft">
                           <span>近 7d 负载占比 ({formatCompactTokens(pool.d7Tok)})</span>
-                          <span className="font-mono font-bold text-[#2E221B]">
+                          <span className="font-mono font-bold text-am-ink">
                             {pool.d7Share}%
                           </span>
                         </div>
-                        <div className="h-2 overflow-hidden rounded-full bg-[#EDE3D5]">
+                        <div className="h-2 overflow-hidden rounded-full bg-am-hover">
                           <div
                             className="h-full rounded-full transition-all"
                             style={{
                               width: `${pool.d7Share}%`,
-                              backgroundColor: idx === 0 ? '#D96B38' : '#E5A952',
+                              backgroundColor: idx === 0 ? '#CF5932' : '#F59E0B',
                             }}
                           />
                         </div>
@@ -729,73 +729,73 @@ export function UsageAnalyticsModal({
 
               {/* 5 格核心 KPI */}
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-                <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
-                  <div className="text-[11px] font-medium text-[#8C7767]">总 Token</div>
-                  <div className="mt-1.5 font-mono text-2xl font-bold text-[#2E221B]">
+                <div className="am-paper-card rounded-2xl p-4">
+                  <div className="text-[11px] font-medium text-am-muted">总 Token</div>
+                  <div className="mt-1.5 font-mono text-2xl font-bold text-am-ink">
                     {formatCompactTokens(kpi.totalTokens)}
                   </div>
-                  <div className="mt-1.5 text-[11px] text-[#7A6555]">
+                  <div className="mt-1.5 text-[11px] text-am-soft">
                     入 {formatCompactTokens(kpi.inputTokens)} · 出{' '}
                     {formatCompactTokens(kpi.outputTokens)}
                   </div>
                 </div>
 
-                <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
-                  <div className="text-[11px] font-medium text-[#8C7767]">缓存命中率</div>
-                  <div className="mt-1.5 font-mono text-2xl font-bold text-[#2B7351]">
+                <div className="am-paper-card rounded-2xl p-4">
+                  <div className="text-[11px] font-medium text-am-muted">缓存命中率</div>
+                  <div className="mt-1.5 font-mono text-2xl font-bold text-am-ok">
                     {kpi.hitRate.toFixed(1)}%
                   </div>
-                  <div className="mt-1.5 text-[11px] text-[#7A6555]">
+                  <div className="mt-1.5 text-[11px] text-am-soft">
                     命中 {formatCompactTokens(kpi.cachedTokens)} / 入{' '}
                     {formatCompactTokens(kpi.inputTokens)}
                   </div>
                 </div>
 
-                <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
-                  <div className="text-[11px] font-medium text-[#8C7767]">平均 / 峰值速率</div>
-                  <div className="mt-1.5 font-mono text-2xl font-bold text-[#2E221B]">
+                <div className="am-paper-card rounded-2xl p-4">
+                  <div className="text-[11px] font-medium text-am-muted">平均 / 峰值速率</div>
+                  <div className="mt-1.5 font-mono text-2xl font-bold text-am-ink">
                     {kpi.avgTps.toFixed(1)}{' '}
-                    <span className="text-sm font-semibold text-[#7A6555]">tok/s</span>
+                    <span className="text-sm font-semibold text-am-muted">tok/s</span>
                   </div>
-                  <div className="mt-1.5 text-[11px] text-[#7A6555]">
+                  <div className="mt-1.5 text-[11px] text-am-soft">
                     Peak {kpi.peakTps.toFixed(1)} · 均耗 {formatDurationCompact(kpi.avgDurationMs)}
                   </div>
                 </div>
 
-                <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
-                  <div className="text-[11px] font-medium text-[#8C7767]">累计执行时长</div>
-                  <div className="mt-1.5 font-mono text-2xl font-bold text-[#C85A2B]">
+                <div className="am-paper-card rounded-2xl p-4">
+                  <div className="text-[11px] font-medium text-am-muted">累计执行时长</div>
+                  <div className="mt-1.5 font-mono text-2xl font-bold text-am-accent">
                     {formatDurationCompact(kpi.durationMs)}
                   </div>
-                  <div className="mt-1.5 text-[11px] text-[#7A6555]">
+                  <div className="mt-1.5 text-[11px] text-am-soft">
                     原生精确统计占比 {kpi.exactRatio}%
                   </div>
                 </div>
 
-                <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
-                  <div className="text-[11px] font-medium text-[#8C7767]">调用与缓存异常</div>
-                  <div className="mt-1.5 font-mono text-2xl font-bold text-[#2E221B]">
+                <div className="am-paper-card rounded-2xl p-4">
+                  <div className="text-[11px] font-medium text-am-muted">调用与缓存异常</div>
+                  <div className="mt-1.5 font-mono text-2xl font-bold text-am-ink">
                     {kpi.calls}
                   </div>
-                  <div className="mt-1.5 text-[11px] text-[#7A6555]">
+                  <div className="mt-1.5 text-[11px] text-am-soft">
                     异常 {kpi.anomalyCount} · 清零 {kpi.clearedCount} · 骤降 {kpi.droppedCount}
                   </div>
                 </div>
               </div>
 
               {/* 多维用量趋势卡片（堆叠柱 / 折线自由切换） */}
-              <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
+              <div className="am-paper-card rounded-2xl p-4">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <TrendingUp className="h-4 w-4 text-[#E07A48]" />
-                    <span className="text-xs font-bold text-[#2E221B]">多维用量趋势</span>
+                    <TrendingUp className="h-4 w-4 text-am-accent" />
+                    <span className="text-xs font-bold text-am-ink">多维用量趋势</span>
                     {trendMetric === 'tokens' && chartStyle === 'stacked' && (
-                      <div className="ml-2 hidden items-center gap-3 text-[10px] text-[#7A6555] sm:flex">
+                      <div className="ml-2 hidden items-center gap-3 text-[10px] text-am-muted sm:flex">
                         <span className="flex items-center gap-1">
-                          <i className="inline-block h-2 w-2 rounded-xs bg-[#3F8E68]" /> 缓存复用
+                          <i className="inline-block h-2 w-2 rounded-xs bg-emerald-500" /> 缓存复用
                         </span>
                         <span className="flex items-center gap-1">
-                          <i className="inline-block h-2 w-2 rounded-xs bg-[#E5A952]" /> 新增输入
+                          <i className="inline-block h-2 w-2 rounded-xs bg-amber-400" /> 新增输入
                         </span>
                         <span className="flex items-center gap-1">
                           <i className="inline-block h-2 w-2 rounded-xs bg-[#E07A48]" /> 模型输出
@@ -805,7 +805,7 @@ export function UsageAnalyticsModal({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex items-center gap-0.5 rounded-xl border border-[#E6DBCD] bg-[#FAF5EC] p-0.5 text-[11px]">
+                    <div className="flex items-center gap-0.5 rounded-xl border border-am-border bg-am-subtle p-0.5 text-[11px]">
                       {(
                         [
                           ['tokens', 'Token'],
@@ -820,8 +820,8 @@ export function UsageAnalyticsModal({
                           onClick={() => setTrendMetric(m)}
                           className={`rounded-lg px-2.5 py-1 font-medium transition ${
                             trendMetric === m
-                              ? 'bg-white font-semibold text-[#C85A2B] shadow-2xs'
-                              : 'text-[#6E5B4D] hover:text-[#2E221B]'
+                              ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
+                              : 'text-am-muted hover:text-am-ink'
                           }`}
                         >
                           {label}
@@ -829,14 +829,14 @@ export function UsageAnalyticsModal({
                       ))}
                     </div>
 
-                    <div className="flex items-center gap-0.5 rounded-xl border border-[#E6DBCD] bg-[#FAF5EC] p-0.5 text-[11px]">
+                    <div className="flex items-center gap-0.5 rounded-xl border border-am-border bg-am-subtle p-0.5 text-[11px]">
                       <button
                         type="button"
                         onClick={() => setChartStyle('stacked')}
                         className={`rounded-lg px-2.5 py-1 font-medium transition ${
                           chartStyle === 'stacked'
-                            ? 'bg-white font-semibold text-[#C85A2B] shadow-2xs'
-                            : 'text-[#6E5B4D]'
+                            ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
+                            : 'text-am-muted hover:text-am-ink'
                         }`}
                       >
                         堆叠柱
@@ -846,8 +846,8 @@ export function UsageAnalyticsModal({
                         onClick={() => setChartStyle('line')}
                         className={`rounded-lg px-2.5 py-1 font-medium transition ${
                           chartStyle === 'line'
-                            ? 'bg-white font-semibold text-[#C85A2B] shadow-2xs'
-                            : 'text-[#6E5B4D]'
+                            ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
+                            : 'text-am-muted hover:text-am-ink'
                         }`}
                       >
                         折线
@@ -858,7 +858,7 @@ export function UsageAnalyticsModal({
 
                 {chartStyle === 'stacked' ? (
                   <div className="space-y-2">
-                    <div className="flex h-48 items-end gap-1.5 border-b border-[#EFE6D9] pt-4 pb-2">
+                    <div className="flex h-48 items-end gap-1.5 border-b border-am-border pt-4 pb-2">
                       {trendSeries.map((b) => {
                         const pct = Math.max(b.value > 0 ? 3 : 0, (b.value / maxTrendValue) * 100);
                         const totTok = Math.max(1, b.total);
@@ -888,11 +888,11 @@ export function UsageAnalyticsModal({
                                   />
                                   <div
                                     style={{ height: `${freshRatio}%` }}
-                                    className="w-full bg-[#E5A952]"
+                                    className="w-full bg-amber-400"
                                   />
                                   <div
                                     style={{ height: `${cachedRatio}%` }}
-                                    className="w-full bg-[#3F8E68]"
+                                    className="w-full bg-emerald-500"
                                   />
                                 </>
                               ) : (
@@ -903,7 +903,7 @@ export function UsageAnalyticsModal({
                         );
                       })}
                     </div>
-                    <div className="flex justify-between px-1 font-mono text-[10px] text-[#8C7767]">
+                    <div className="flex justify-between px-1 font-mono text-[10px] text-am-muted">
                       {trendSeries
                         .filter(
                           (_, idx) =>
@@ -921,7 +921,7 @@ export function UsageAnalyticsModal({
                     <svg viewBox="0 0 720 180" className="h-48 w-full overflow-visible">
                       <defs>
                         <linearGradient id="amPrismArea" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#E07A48" stopOpacity="0.32" />
+                          <stop offset="0%" stopColor="#E07A48" stopOpacity="0.28" />
                           <stop offset="100%" stopColor="#E07A48" stopOpacity="0.02" />
                         </linearGradient>
                       </defs>
@@ -932,7 +932,7 @@ export function UsageAnalyticsModal({
                           x2={720}
                           y1={168 * line}
                           y2={168 * line}
-                          stroke="#EFE6D9"
+                          stroke="var(--am-border)"
                           strokeDasharray="3 3"
                         />
                       ))}
@@ -962,8 +962,8 @@ export function UsageAnalyticsModal({
                                 cx={p.x}
                                 cy={p.y}
                                 r="3.5"
-                                fill="#FFFFFF"
-                                stroke="#C85A2B"
+                                fill="var(--am-surface)"
+                                stroke="var(--am-accent)"
                                 strokeWidth="2"
                               >
                                 <title>{`${p.b.label}: ${p.b.value}`}</title>
@@ -973,7 +973,7 @@ export function UsageAnalyticsModal({
                         );
                       })()}
                     </svg>
-                    <div className="flex justify-between px-1 font-mono text-[10px] text-[#8C7767]">
+                    <div className="flex justify-between px-1 font-mono text-[10px] text-am-muted">
                       {trendSeries
                         .filter(
                           (_, idx) =>
@@ -990,22 +990,22 @@ export function UsageAnalyticsModal({
               </div>
 
               {/* CLI 速度与用量诊断表 */}
-              <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
+              <div className="am-paper-card rounded-2xl p-4">
                 <div className="mb-3 flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#2E221B]">CLI 伙伴速度与缓存诊断</span>
-                  <span className="font-mono text-[11px] text-[#8C7767]">
+                  <span className="text-xs font-bold text-am-ink">CLI 伙伴速度与缓存诊断</span>
+                  <span className="font-mono text-[11px] text-am-muted">
                     {agentDiagnostics.length} active CLIs
                   </span>
                 </div>
                 {agentDiagnostics.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-[#8C7767]">
+                  <div className="py-6 text-center text-xs text-am-muted">
                     所选时间窗口内暂无 CLI 调用记录
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead>
-                        <tr className="border-b border-[#EFE6D9] text-[11px] text-[#8C7767]">
+                        <tr className="border-b border-am-border text-[11px] text-am-muted">
                           <th className="pb-2 font-medium">CLI 成员</th>
                           <th className="pb-2 font-medium">调用轮次</th>
                           <th className="pb-2 font-medium">总 Token</th>
@@ -1015,7 +1015,7 @@ export function UsageAnalyticsModal({
                           <th className="pb-2 font-medium">缓存异常</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#F4ECE0]">
+                      <tbody className="divide-y divide-am-border">
                         {agentDiagnostics.map((row) => {
                           const ag = agentById.get(row.agentId);
                           const hit =
@@ -1030,7 +1030,7 @@ export function UsageAnalyticsModal({
                                 ).toFixed(1)
                               : '0.0';
                           return (
-                            <tr key={row.agentId} className="hover:bg-[#FCF9F4]">
+                            <tr key={row.agentId} className="hover:bg-am-subtle/60">
                               <td className="py-2.5">
                                 <div className="flex items-center gap-2">
                                   <AgentAvatar
@@ -1038,29 +1038,29 @@ export function UsageAnalyticsModal({
                                     nameFallback={row.agentName}
                                     size="xs"
                                   />
-                                  <span className="font-semibold text-[#2E221B]">
+                                  <span className="font-semibold text-am-ink">
                                     {row.agentName}
                                   </span>
                                 </div>
                               </td>
-                              <td className="py-2.5 font-mono text-[#4A3A2E]">{row.calls}</td>
-                              <td className="py-2.5 font-mono font-semibold text-[#2E221B]">
+                              <td className="py-2.5 font-mono text-am-soft">{row.calls}</td>
+                              <td className="py-2.5 font-mono font-semibold text-am-ink">
                                 {formatCompactTokens(row.totalTokens)}
                               </td>
-                              <td className="py-2.5 font-mono text-[#2B7351]">{hit}%</td>
-                              <td className="py-2.5 font-mono text-[#4A3A2E]">
+                              <td className="py-2.5 font-mono text-am-ok">{hit}%</td>
+                              <td className="py-2.5 font-mono text-am-soft">
                                 {avgTps}/s · 峰 {row.peakTps.toFixed(1)}/s
                               </td>
-                              <td className="py-2.5 font-mono text-[#6E5B4D]">
+                              <td className="py-2.5 font-mono text-am-muted">
                                 {formatDurationCompact(row.durationMs / Math.max(1, row.calls))}
                               </td>
                               <td className="py-2.5">
                                 {row.anomalies === 0 ? (
-                                  <span className="rounded-full bg-[#E7F7EE] px-2 py-0.5 text-[10px] font-semibold text-[#23704A]">
+                                  <span className="rounded-full bg-am-ok-soft px-2 py-0.5 text-[10px] font-semibold text-am-ok">
                                     0 异常
                                   </span>
                                 ) : (
-                                  <span className="rounded-full bg-[#FFF0E3] px-2 py-0.5 text-[10px] font-semibold text-[#C25624]">
+                                  <span className="rounded-full bg-am-accent-soft px-2 py-0.5 text-[10px] font-semibold text-am-accent">
                                     {row.anomalies} 次波动
                                   </span>
                                 )}
@@ -1078,15 +1078,15 @@ export function UsageAnalyticsModal({
 
           {tab === 'room' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
+              <div className="am-paper-card flex flex-wrap items-center justify-between gap-2 rounded-2xl p-4">
                 <div className="flex items-center gap-2 text-xs">
-                  <Sparkles className="h-4 w-4 text-[#E07A48]" />
-                  <span className="font-bold text-[#2E221B]">选择要透视的任务群：</span>
+                  <Sparkles className="h-4 w-4 text-am-accent" />
+                  <span className="font-bold text-am-ink">选择要透视的任务群：</span>
                 </div>
                 <select
                   value={selectedRoomId}
                   onChange={(e) => setSelectedRoomId(e.target.value)}
-                  className="rounded-xl border border-[#DFD2C1] bg-[#FAF6F0] px-3 py-1.5 text-xs font-semibold text-[#2E221B] focus:border-[#E07A48] focus:outline-none"
+                  className="rounded-xl border border-am-border-strong bg-am-surface px-3 py-1.5 text-xs font-semibold text-am-ink focus:border-am-accent focus:outline-none"
                 >
                   {rooms.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -1097,7 +1097,7 @@ export function UsageAnalyticsModal({
               </div>
 
               {roomBreakdown.list.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-[#DFD2C1] bg-white/80 p-10 text-center text-xs text-[#8C7767]">
+                <div className="rounded-2xl border border-dashed border-am-border-strong bg-am-surface/60 p-10 text-center text-xs text-am-muted">
                   该任务群尚无 CLI 调用流水
                 </div>
               ) : (
@@ -1113,13 +1113,13 @@ export function UsageAnalyticsModal({
                         return (
                           <div
                             key={p}
-                            className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs"
+                            className="am-paper-card rounded-2xl p-4"
                           >
-                            <div className="text-[11px] text-[#8C7767]">{PHASE_LABEL[p]}</div>
-                            <div className="mt-1 font-mono text-xl font-bold text-[#2E221B]">
+                            <div className="text-[11px] text-am-muted">{PHASE_LABEL[p]}</div>
+                            <div className="mt-1 font-mono text-xl font-bold text-am-ink">
                               {formatCompactTokens(st.tokens)}
                             </div>
-                            <div className="mt-1 text-[11px] text-[#7A6555]">
+                            <div className="mt-1 text-[11px] text-am-soft">
                               {st.calls} 轮 · {formatDurationCompact(st.durationMs)}
                             </div>
                           </div>
@@ -1128,8 +1128,8 @@ export function UsageAnalyticsModal({
                     )}
                   </div>
 
-                  <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
-                    <div className="mb-3 text-xs font-bold text-[#2E221B]">
+                  <div className="am-paper-card rounded-2xl p-4">
+                    <div className="mb-3 text-xs font-bold text-am-ink">
                       单任务群上下文演进轨迹（共 {roomBreakdown.list.length} 步调用）
                     </div>
                     <div className="space-y-2">
@@ -1141,22 +1141,22 @@ export function UsageAnalyticsModal({
                         const w = Math.max(4, Math.round((rec.totalTokens / maxRoomTok) * 100));
                         return (
                           <div key={rec.id} className="flex items-center gap-3 text-xs">
-                            <span className="w-7 shrink-0 font-mono text-[11px] text-[#8C7767]">
+                            <span className="w-7 shrink-0 font-mono text-[11px] text-am-muted">
                               #{i + 1}
                             </span>
-                            <span className="w-28 shrink-0 truncate font-semibold text-[#2E221B]">
+                            <span className="w-28 shrink-0 truncate font-semibold text-am-ink">
                               {rec.agentName}
                             </span>
-                            <span className="w-18 shrink-0 rounded-md bg-[#FAF5EC] px-1.5 py-0.5 text-center text-[10px] text-[#7A6555]">
+                            <span className="w-18 shrink-0 rounded-md bg-am-subtle px-1.5 py-0.5 text-center text-[10px] text-am-soft">
                               {PHASE_LABEL[rec.phase]}
                             </span>
-                            <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[#F2E9DC]">
+                            <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-am-subtle">
                               <div
                                 style={{ width: `${w}%` }}
-                                className="h-full rounded-full bg-gradient-to-r from-[#3F8E68] via-[#E5A952] to-[#E07A48]"
+                                className="h-full rounded-full bg-gradient-to-r from-emerald-500 via-amber-400 to-[#E07A48]"
                               />
                             </div>
-                            <span className="w-28 shrink-0 text-right font-mono text-[11px] text-[#4A3A2E]">
+                            <span className="w-28 shrink-0 text-right font-mono text-[11px] text-am-soft">
                               {formatCompactTokens(rec.totalTokens)} · {rec.cacheHitRate}%缓
                             </span>
                           </div>
@@ -1173,10 +1173,10 @@ export function UsageAnalyticsModal({
             <div className="space-y-4">
               <div className="grid gap-4 md:grid-cols-2">
                 {/* 今日 24 小时活动柱状图 */}
-                <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
+                <div className="am-paper-card rounded-2xl p-4">
                   <div className="mb-3 flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#2E221B]">今日 24 小时活动</span>
-                    <span className="text-[11px] text-[#8C7767]">按本地时段统计</span>
+                    <span className="text-xs font-bold text-am-ink">今日 24 小时活动</span>
+                    <span className="text-[11px] text-am-muted">按本地时段统计</span>
                   </div>
                   <div className="flex h-40 items-end gap-1 pt-4">
                     {(() => {
@@ -1192,7 +1192,7 @@ export function UsageAnalyticsModal({
                             <div
                               style={{ height: `${pct}%` }}
                               className={`w-full rounded-t-md transition-all ${
-                                h.tokens > 0 ? 'bg-[#E07A48]' : 'bg-[#EFE7DC]'
+                                h.tokens > 0 ? 'bg-[#E07A48]' : 'bg-am-subtle'
                               }`}
                             />
                           </div>
@@ -1200,7 +1200,7 @@ export function UsageAnalyticsModal({
                       });
                     })()}
                   </div>
-                  <div className="mt-2 flex justify-between font-mono text-[10px] text-[#8C7767]">
+                  <div className="mt-2 flex justify-between font-mono text-[10px] text-am-muted">
                     <span>00:00</span>
                     <span>04:00</span>
                     <span>08:00</span>
@@ -1211,10 +1211,10 @@ export function UsageAnalyticsModal({
                 </div>
 
                 {/* 近 7 天活动分布 */}
-                <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
+                <div className="am-paper-card rounded-2xl p-4">
                   <div className="mb-3 flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#2E221B]">近 7 天活动分布</span>
-                    <span className="text-[11px] text-[#8C7767]">每日 Token 吞吐</span>
+                    <span className="text-xs font-bold text-am-ink">近 7 天活动分布</span>
+                    <span className="text-[11px] text-am-muted">每日 Token 吞吐</span>
                   </div>
                   <div className="flex h-40 items-end gap-3 pt-4">
                     {(() => {
@@ -1230,7 +1230,7 @@ export function UsageAnalyticsModal({
                             <div
                               style={{ height: `${pct}%` }}
                               className={`w-full max-w-12 rounded-t-lg transition-all ${
-                                d.tokens > 0 ? 'bg-[#3F8E68]' : 'bg-[#EFE7DC]'
+                                d.tokens > 0 ? 'bg-emerald-500' : 'bg-am-subtle'
                               }`}
                             />
                           </div>
@@ -1238,7 +1238,7 @@ export function UsageAnalyticsModal({
                       });
                     })()}
                   </div>
-                  <div className="mt-2 flex justify-between gap-3 font-mono text-[10px] text-[#8C7767]">
+                  <div className="mt-2 flex justify-between gap-3 font-mono text-[10px] text-am-muted">
                     {activityCharts.last7.map((d) => (
                       <span key={d.date} className="flex-1 text-center">
                         {d.label}
@@ -1249,19 +1249,19 @@ export function UsageAnalyticsModal({
               </div>
 
               {/* 53 周活跃热力图 */}
-              <div className="rounded-2xl border border-[#EAE0D3] bg-white p-5 shadow-2xs">
+              <div className="am-paper-card rounded-2xl p-5">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Activity className="h-4 w-4 text-[#E07A48]" />
-                    <span className="text-xs font-bold text-[#2E221B]">53 周活跃热力图</span>
+                    <Activity className="h-4 w-4 text-am-ok" />
+                    <span className="text-xs font-bold text-am-ink">53 周活跃热力图</span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[11px] text-[#7A6555]">
+                  <div className="flex items-center gap-1.5 text-[11px] text-am-muted">
                     <span>活跃天数: {activityCharts.activeDaysCount} · 低</span>
-                    <i className="inline-block h-3 w-3 rounded-xs bg-[#EFE7DC]" />
-                    <i className="inline-block h-3 w-3 rounded-xs bg-[#F8D5BA]" />
-                    <i className="inline-block h-3 w-3 rounded-xs bg-[#F1AE80]" />
-                    <i className="inline-block h-3 w-3 rounded-xs bg-[#E27D47]" />
-                    <i className="inline-block h-3 w-3 rounded-xs bg-[#BF501F]" />
+                    <i className="inline-block h-3 w-3 rounded-xs bg-am-subtle" />
+                    <i className="inline-block h-3 w-3 rounded-xs bg-emerald-200 dark:bg-emerald-950" />
+                    <i className="inline-block h-3 w-3 rounded-xs bg-emerald-300 dark:bg-emerald-800" />
+                    <i className="inline-block h-3 w-3 rounded-xs bg-emerald-500 dark:bg-emerald-600" />
+                    <i className="inline-block h-3 w-3 rounded-xs bg-emerald-700 dark:bg-emerald-400" />
                     <span>高</span>
                   </div>
                 </div>
@@ -1296,7 +1296,7 @@ export function UsageAnalyticsModal({
           {tab === 'agents' && (
             <div className="space-y-3">
               {agentDiagnostics.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-[#DFD2C1] bg-white/80 p-10 text-center text-xs text-[#8C7767]">
+                <div className="rounded-2xl border border-dashed border-am-border-strong bg-am-surface/60 p-10 text-center text-xs text-am-muted">
                   暂无 CLI 成员调用统计
                 </div>
               ) : (
@@ -1309,24 +1309,24 @@ export function UsageAnalyticsModal({
                   return (
                     <div
                       key={item.agentId}
-                      className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs"
+                      className="am-paper-card rounded-2xl p-4"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5">
                           <AgentAvatar agent={ag} nameFallback={item.agentName} size="sm" />
                           <div>
-                            <div className="text-sm font-bold text-[#2E221B]">{item.agentName}</div>
-                            <div className="text-[11px] text-[#8C7767]">
+                            <div className="text-sm font-bold text-am-ink">{item.agentName}</div>
+                            <div className="text-[11px] text-am-muted">
                               协议：{ag?.protocol.toUpperCase() ?? 'CLI'} · 共 {item.calls} 轮调用 · 累计耗时{' '}
                               {formatDurationCompact(item.durationMs)}
                             </div>
                           </div>
                         </div>
                         <div className="text-right font-mono">
-                          <div className="text-base font-bold text-[#2E221B]">
+                          <div className="text-base font-bold text-am-ink">
                             {formatCompactTokens(item.totalTokens)}
                           </div>
-                          <div className="text-[11px] text-[#2B7351]">
+                          <div className="text-[11px] text-am-ok">
                             缓存命中{' '}
                             {item.inputTokens > 0
                               ? ((item.cachedTokens / item.inputTokens) * 100).toFixed(1)
@@ -1336,15 +1336,15 @@ export function UsageAnalyticsModal({
                         </div>
                       </div>
 
-                      <div className="mt-3 flex h-2.5 w-full overflow-hidden rounded-full bg-[#EFE7DC]">
+                      <div className="mt-3 flex h-2.5 w-full overflow-hidden rounded-full bg-am-subtle">
                         <div
                           style={{ width: `${cachedPct}%` }}
-                          className="h-full bg-[#3F8E68]"
+                          className="h-full bg-emerald-500"
                           title={`缓存命中: ${formatCompactTokens(item.cachedTokens)}`}
                         />
                         <div
                           style={{ width: `${freshPct}%` }}
-                          className="h-full bg-[#E5A952]"
+                          className="h-full bg-amber-400"
                           title={`新增输入: ${formatCompactTokens(Math.max(0, item.inputTokens - item.cachedTokens))}`}
                         />
                         <div
@@ -1354,7 +1354,7 @@ export function UsageAnalyticsModal({
                         />
                       </div>
 
-                      <div className="mt-2 flex flex-wrap justify-between gap-2 text-[11px] text-[#7A6555]">
+                      <div className="mt-2 flex flex-wrap justify-between gap-2 text-[11px] text-am-muted">
                         <span>
                           缓存复用 {formatCompactTokens(item.cachedTokens)} · 新增输入{' '}
                           {formatCompactTokens(Math.max(0, item.inputTokens - item.cachedTokens))} · 输出{' '}
@@ -1370,9 +1370,9 @@ export function UsageAnalyticsModal({
           )}
 
           {tab === 'requests' && (
-            <div className="rounded-2xl border border-[#EAE0D3] bg-white p-4 shadow-2xs">
+            <div className="am-paper-card rounded-2xl p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1 rounded-2xl border border-[#E6DBCD] bg-[#FAF5EC] p-1 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1 rounded-2xl border border-am-border bg-am-subtle p-1 text-[11px]">
                   {(
                     [
                       ['all', `全部 (${filteredRecords.length})`],
@@ -1388,8 +1388,8 @@ export function UsageAnalyticsModal({
                       onClick={() => setDiagFilter(k)}
                       className={`rounded-xl px-2.5 py-1 font-medium transition ${
                         diagFilter === k
-                          ? 'bg-white font-semibold text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
-                          : 'text-[#6E5B4D] hover:text-[#2E221B]'
+                          ? 'bg-am-surface font-semibold text-am-ink shadow-2xs ring-1 ring-am-border-strong'
+                          : 'text-am-muted hover:text-am-ink'
                       }`}
                     >
                       {label}
@@ -1398,25 +1398,25 @@ export function UsageAnalyticsModal({
                 </div>
 
                 <div className="relative w-64">
-                  <Search className="pointer-events-none absolute top-2 left-3 h-3.5 w-3.5 text-[#9E8B7C]" />
+                  <Search className="pointer-events-none absolute top-2 left-3 h-3.5 w-3.5 text-am-muted" />
                   <input
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="搜索 CLI / 任务群 / 阶段…"
-                    className="w-full rounded-xl border border-[#E2D6C7] bg-[#FAF6F0] py-1.5 pr-3 pl-8 text-xs text-[#2E221B] placeholder-[#9E8B7C] focus:border-[#E07A48] focus:bg-white focus:outline-none"
+                    className="w-full rounded-xl border border-am-border-strong bg-am-subtle py-1.5 pr-3 pl-8 text-xs text-am-ink placeholder-am-muted focus:border-am-accent focus:bg-am-surface focus:outline-none"
                   />
                 </div>
               </div>
 
               {tableRecords.length === 0 ? (
-                <div className="py-10 text-center text-xs text-[#8C7767]">
+                <div className="py-10 text-center text-xs text-am-muted">
                   当前筛选条件下没有匹配的请求记录
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
-                      <tr className="border-b border-[#EFE6D9] text-[11px] text-[#8C7767]">
+                      <tr className="border-b border-am-border text-[11px] text-am-muted">
                         <th className="pb-2.5 font-medium">时间</th>
                         <th className="pb-2.5 font-medium">CLI 来源</th>
                         <th className="pb-2.5 font-medium">任务群与阶段</th>
@@ -1426,11 +1426,11 @@ export function UsageAnalyticsModal({
                         <th className="pb-2.5 font-medium">状态诊断</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#F4ECE0]">
+                    <tbody className="divide-y divide-am-border">
                       {tableRecords.slice(0, 200).map((rec: UsageRecordDetail) => {
                         const diag = DIAG_META[rec.diagnostic];
                         const dt = new Date(rec.createdAt);
-                        const stamp = `${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+                        const stamp = `${String(dt.getMonth() + 1).padStart(2, '0')}–${String(
                           dt.getDate(),
                         ).padStart(2, '0')} ${dt.toLocaleTimeString('zh-CN', {
                           hour: '2-digit',
@@ -1438,37 +1438,37 @@ export function UsageAnalyticsModal({
                           second: '2-digit',
                         })}`;
                         return (
-                          <tr key={rec.id} className="hover:bg-[#FCF9F4]">
-                            <td className="py-2.5 font-mono text-[11px] text-[#6E5B4D]">{stamp}</td>
+                          <tr key={rec.id} className="hover:bg-am-subtle/60">
+                            <td className="py-2.5 font-mono text-[11px] text-am-muted">{stamp}</td>
                             <td className="py-2.5">
-                              <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DBCD] bg-[#FAF6F0] px-2 py-0.5 text-[11px] font-semibold text-[#3A2B20]">
+                              <span className="inline-flex items-center gap-1.5 rounded-lg border border-am-border bg-am-subtle px-2 py-0.5 text-[11px] font-semibold text-am-ink">
                                 {rec.agentName}
                               </span>
                               {rec.modelId && (
-                                <div className="mt-0.5 truncate font-mono text-[10px] text-[#8C7767]">
+                                <div className="mt-0.5 truncate font-mono text-[10px] text-am-muted">
                                   {rec.modelId}
                                 </div>
                               )}
                             </td>
                             <td className="py-2.5">
-                              <div className="max-w-56 truncate font-medium text-[#2E221B]">
+                              <div className="max-w-56 truncate font-medium text-am-ink">
                                 {rec.roomTitle || rec.roomId}
                               </div>
-                              <div className="text-[10px] text-[#8C7767]">
+                              <div className="text-[10px] text-am-muted">
                                 {PHASE_LABEL[rec.phase]} · {rec.exact ? '原生精确' : '字符估算'}
                               </div>
                             </td>
-                            <td className="py-2.5 font-mono text-[11px] text-[#3A2B20]">
+                            <td className="py-2.5 font-mono text-[11px] text-am-soft">
                               {formatCompactTokens(rec.inputTokens)} /{' '}
-                              <span className="text-[#2B7351]">
+                              <span className="text-am-ok">
                                 {formatCompactTokens(rec.cachedInputTokens)}
                               </span>{' '}
                               / {formatCompactTokens(rec.outputTokens)}
                             </td>
-                            <td className="py-2.5 font-mono text-[11px] font-semibold text-[#2B7351]">
+                            <td className="py-2.5 font-mono text-[11px] font-semibold text-am-ok">
                               {rec.cacheHitRate.toFixed(1)}%
                             </td>
-                            <td className="py-2.5 font-mono text-[11px] text-[#5A483B]">
+                            <td className="py-2.5 font-mono text-[11px] text-am-soft">
                               {rec.tokensPerSec.toFixed(1)}/s ·{' '}
                               {formatDurationCompact(rec.durationMs)}
                             </td>

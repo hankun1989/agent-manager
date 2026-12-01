@@ -29,4 +29,7 @@ contextBridge.exposeInMainWorld('amDesktop', {
     ipcRenderer.on('am:window-shown', listener);
     return () => ipcRenderer.removeListener('am:window-shown', listener);
   },
+  setTheme: (mode) => {
+    ipcRenderer.invoke('am:set-theme', mode).catch(() => {});
+  },
 });

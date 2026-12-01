@@ -57,6 +57,41 @@ export interface RoomMemberModelChoice {
   effort?: ReasoningEffort;
 }
 
+/** 技能来源分类（零拷贝索引本机已有技能目录与项目技能目录） */
+export type SkillSourceKind = 'workspace' | 'am' | 'agents' | 'codex' | 'claude';
+
+/** 本机或项目已安装的单个 Skill 摘要信息 */
+export interface SkillSummary {
+  /** 技能唯一短标识（用于房间绑定与群内 $slug 点名调用） */
+  id: string;
+  name: string;
+  description: string;
+  source: SkillSourceKind;
+  sourceLabel: string;
+  /** SKILL.md 真实绝对路径 */
+  skillFilePath: string;
+  /** 技能所在目录绝对路径（供各 CLI 按需读取 scripts/ 或 references/） */
+  skillDirPath: string;
+  hasScripts: boolean;
+  hasReferences: boolean;
+}
+
+/** 单个 Skill 的完整详情（含 SKILL.md 原文） */
+export interface SkillDetail extends SkillSummary {
+  content: string;
+}
+
+/** 在 AM 中新建或保存自定义 Skill 的输入 */
+export interface CreateSkillInput {
+  slug: string;
+  name: string;
+  description: string;
+  /** SKILL.md 正文 Markdown（不含 frontmatter 亦可，服务端自动规范化） */
+  bodyMarkdown: string;
+  /** 可选：同步创建软链接或写入 ~/.agents/skills 以供本机三端共享 */
+  shareToGlobalAgents?: boolean;
+}
+
 /** 单个本地 CLI / ACP 成员配置 */
 export interface AgentConfig {
   id: string;
@@ -186,6 +221,8 @@ export interface Room {
   executionEffort?: ReasoningEffort;
   /** 本任务群内针对各入座成员单独指定的模型/推理覆盖（agentId -> 选择） */
   memberModelChoices?: Record<string, RoomMemberModelChoice>;
+  /** 本任务群挂载的常驻技能 ID 列表（全群成员在协商分工、执行与审查阶段共享该组 Skill SOP） */
+  skillIds?: string[];
   /** 是否与 Codex / Antigravity / T3 Code 互通共享记忆（docs/memory/STATE.md 与长期记忆本，默认 true；设为 false 则无痕不同步） */
   syncMemory?: boolean;
   /** 若由定时例行任务触发，记录来源 routineId */
@@ -230,6 +267,8 @@ export interface CreateRoomInput {
   executionEffort?: ReasoningEffort;
   /** 建群时按成员单独指定的本群模型覆盖 */
   memberModelChoices?: Record<string, RoomMemberModelChoice>;
+  /** 建群时挂载的常驻技能 ID 列表 */
+  skillIds?: string[];
   /** 是否同步共享记忆（默认 true；false 时本次任务不读取/写入跨会话记忆，也不改动 docs/memory/STATE.md） */
   syncMemory?: boolean;
   memberIds: string[];
@@ -385,6 +424,8 @@ export interface RoutineTask {
   useWorktree: boolean;
   /** 是否同步共享记忆（默认 true） */
   syncMemory?: boolean;
+  /** 例行任务默认挂载的技能 ID 列表 */
+  skillIds?: string[];
   memberIds: string[];
   /** 触发频率（支持预设间隔或每日定点 HH:MM） */
   scheduleKind: 'interval_minutes' | 'daily_time';
@@ -410,6 +451,7 @@ export interface UpsertRoutineInput {
   workspaceDir?: string;
   useWorktree?: boolean;
   syncMemory?: boolean;
+  skillIds?: string[];
   memberIds: string[];
   scheduleKind: 'interval_minutes' | 'daily_time';
   scheduleValue: string;

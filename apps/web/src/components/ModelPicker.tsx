@@ -1,6 +1,7 @@
 import type { AgentModelCatalog, ModelOptionItem } from '@am/shared';
 import { Check, ChevronDown, Cpu, Loader2, RefreshCw, Search } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../api';
 
 const clientCatalogCache = new Map<string, AgentModelCatalog>();
@@ -26,15 +27,15 @@ interface Props {
 }
 
 const SOURCE_BADGE: Record<ModelOptionItem['source'], string> = {
-  acp: 'ACP 实时',
-  cli: '本机列表',
-  cache: '本地缓存',
-  config: '本机配置',
+  acp: 'ACP',
+  cli: 'CLI',
+  cache: '本机',
+  config: '配置',
   preset: '推荐',
 };
 
 /**
- * 温暖明亮客厅风统一模型选择器（按需懒拉取本机模型目录，未点开时 0 请求开销）
+ * 阳光书房纸面风模型选择器（Portal 顶层视口自适应定位，彻底消除窄边栏与 overflow-hidden 裁切）
  */
 export function ModelPicker({
   agentId,
@@ -53,7 +54,15 @@ export function ModelPicker({
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [customDraft, setCustomDraft] = useState('');
-  const rootRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; width: number }>({
+    top: 0,
+    left: 0,
+    width: 280,
+  });
+
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const fetchCatalog = useCallback(
     async (force = false) => {
@@ -88,26 +97,66 @@ export function ModelPicker({
     }
   }, [variant, agentId, fetchCatalog]);
 
+  const updatePosition = useCallback(() => {
+    const btn = triggerRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const popW = Math.min(288, window.innerWidth - 20);
+    const estH = 316;
+    let left = align === 'right' ? rect.right - popW : rect.left;
+    left = Math.max(10, Math.min(left, window.innerWidth - popW - 10));
+
+    const preferUp =
+      placement === 'up' ||
+      (rect.bottom + estH > window.innerHeight - 10 && rect.top > estH + 12);
+    const top = preferUp ? Math.max(10, rect.top - 6) : rect.bottom + 6;
+    setCoords({ top, left, width: popW });
+  }, [align, placement]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+  }, [open, updatePosition]);
+
   useEffect(() => {
     if (!open) return;
     if (agentId) {
       void fetchCatalog(false);
     }
+    const raf = window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
     const onDocDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        triggerRef.current &&
+        !triggerRef.current.contains(target) &&
+        popoverRef.current &&
+        !popoverRef.current.contains(target)
+      ) {
         setOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
+    const onViewportChange = () => updatePosition();
     document.addEventListener('mousedown', onDocDown);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
     return () => {
+      window.cancelAnimationFrame(raf);
       document.removeEventListener('mousedown', onDocDown);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [open, agentId, fetchCatalog]);
+  }, [open, agentId, fetchCatalog, updatePosition]);
 
   const cleanVal = value?.trim() || undefined;
   const matchedOption = useMemo(
@@ -134,176 +183,204 @@ export function ModelPicker({
     return inheritLabel;
   }, [cleanVal, matchedOption, catalog?.nativeDefaultModel, inheritLabel]);
 
+  const closeAndRestoreFocus = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
   const applyCustom = () => {
     const trimmed = customDraft.trim();
     if (!trimmed) return;
     onChange(trimmed, catalog?.models.find((m) => m.id === trimmed));
     setCustomDraft('');
-    setOpen(false);
+    closeAndRestoreFocus();
   };
+
+  const isUp = useMemo(() => {
+    const btn = triggerRef.current;
+    if (!btn) return placement === 'up';
+    const rect = btn.getBoundingClientRect();
+    return (
+      placement === 'up' ||
+      (rect.bottom + 316 > window.innerHeight - 10 && rect.top > 328)
+    );
+  }, [placement, open]);
 
   return (
     <div
-      ref={rootRef}
       onClick={(e) => e.stopPropagation()}
       className={variant === 'field' ? 'relative w-full' : 'relative inline-block max-w-full'}
     >
       <button
+        ref={triggerRef}
         type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
         onClick={(e) => {
           e.stopPropagation();
           setOpen((v) => !v);
         }}
         className={
           variant === 'field'
-            ? 'flex w-full items-center justify-between gap-2 rounded-xl border border-[#E2D6C7] bg-white px-3 py-2 text-left text-sm text-[#2E221B] transition hover:border-[#D5C3AE] focus:border-[#E07A48] focus:outline-none'
-            : `inline-flex max-w-full items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
+            ? 'flex w-full items-center justify-between gap-2 rounded-[10px] border border-am-border-strong bg-am-surface px-3 py-2 text-left text-[13px] text-am-ink shadow-2xs transition hover:bg-am-subtle focus:border-am-accent focus:outline-none'
+            : `am-pressable inline-flex max-w-full items-center gap-1 rounded-[8px] border px-2 py-0.5 text-[11px] font-medium ${
                 cleanVal
-                  ? 'border-[#E5B899] bg-[#FFF4EB] text-[#B85021]'
-                  : 'border-[#E6DBCD] bg-[#FAF6F0] text-[#5A483B] hover:border-[#E07A48] hover:bg-[#FFF6EE] hover:text-[#C85A2B]'
+                  ? 'border-am-accent/35 bg-am-accent-soft text-am-accent'
+                  : 'border-am-border bg-am-subtle text-am-soft hover:border-am-border-strong hover:bg-am-surface hover:text-am-ink'
               }`
         }
       >
         <span className="flex min-w-0 items-center gap-1.5 truncate">
-          <Cpu className="h-3 w-3 shrink-0 text-[#D96B38]" />
+          <Cpu className="h-3 w-3 shrink-0 text-am-accent" />
           <span className="truncate">{displayButtonText}</span>
         </span>
-        <ChevronDown className="h-3 w-3 shrink-0 text-[#8C7767]" />
+        <ChevronDown className="h-3 w-3 shrink-0 text-am-muted" />
       </button>
 
-      {open && (
-        <div
-          className={`absolute z-50 w-72 overflow-hidden rounded-2xl border border-[#E2D4C3] bg-[#FCF9F4] text-left shadow-[0_16px_42px_rgba(75,48,25,0.20)] ${
-            align === 'right' ? 'right-0' : 'left-0'
-          } ${placement === 'up' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}`}
-        >
-          {/* 顶部搜索与刷新栏 */}
-          <div className="border-b border-[#EAE0D3] bg-[#F5EFE5] p-2">
-            <div className="flex items-center gap-1.5">
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute top-2 left-2.5 h-3 w-3 text-[#9E8B7C]" />
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索可选模型…"
-                  className="w-full rounded-lg border border-[#E2D6C7] bg-white py-1 pr-2 pl-7 text-xs text-[#2E221B] placeholder-[#9E8B7C] focus:border-[#E07A48] focus:outline-none"
-                />
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed',
+              left: `${coords.left}px`,
+              top: isUp ? undefined : `${coords.top}px`,
+              bottom: isUp ? `${window.innerHeight - coords.top}px` : undefined,
+              width: `${coords.width}px`,
+            }}
+            className="am-popover-enter z-[120] overflow-hidden rounded-2xl border border-am-border-strong bg-am-popover text-left shadow-am-popover"
+          >
+            {/* 顶部搜索与刷新栏 */}
+            <div className="border-b border-am-border bg-am-subtle/60 p-2">
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute top-2 left-2.5 h-3 w-3 text-am-muted" />
+                  <input
+                    ref={searchInputRef}
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="搜索可选模型…"
+                    className="w-full rounded-[8px] border border-am-border bg-am-surface py-1 pr-2 pl-7 text-xs text-am-ink placeholder-am-muted focus:border-am-accent focus:outline-none"
+                  />
+                </div>
+                {agentId && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void fetchCatalog(true)}
+                    title="重新探测本机模型列表"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px] border border-am-border bg-am-surface text-am-soft hover:border-am-accent hover:text-am-accent"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+                  </button>
+                )}
               </div>
-              {agentId && (
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void fetchCatalog(true)}
-                  title="重新探测本机模型列表"
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[#E2D6C7] bg-white text-[#6E5B4D] hover:border-[#E07A48] hover:text-[#C85A2B]"
-                >
-                  <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
-                </button>
+              {catalog?.sourceLabel && (
+                <div className="mt-1 flex items-center justify-between px-0.5 text-[10px] text-am-muted">
+                  <span>{catalog.sourceLabel}</span>
+                  {loading && (
+                    <span className="inline-flex items-center gap-1 text-am-accent">
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" /> 探测中
+                    </span>
+                  )}
+                </div>
               )}
             </div>
-            {catalog?.sourceLabel && (
-              <div className="mt-1 flex items-center justify-between px-0.5 text-[10px] text-[#8C7767]">
-                <span>来源：{catalog.sourceLabel}</span>
-                {loading && (
-                  <span className="inline-flex items-center gap-1 text-[#C85A2B]">
-                    <Loader2 className="h-2.5 w-2.5 animate-spin" /> 读取中
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
 
-          {/* 可选模型列表 */}
-          <div className="max-h-56 overflow-y-auto p-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                onChange(undefined, undefined);
-                setOpen(false);
-              }}
-              className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
-                !cleanVal
-                  ? 'bg-[#FFF0E3] font-semibold text-[#C85A2B]'
-                  : 'text-[#3A2B20] hover:bg-[#F3ECE1]'
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="truncate">{inheritLabel}</div>
-                {catalog?.nativeDefaultModel && (
-                  <div className="truncate font-mono text-[10px] font-normal text-[#8C7767]">
-                    本机默认: {catalog.nativeDefaultModel}
-                  </div>
-                )}
-              </div>
-              {!cleanVal && <Check className="h-3.5 w-3.5 shrink-0 text-[#C85A2B]" />}
-            </button>
-
-            {filteredModels.map((m) => {
-              const selected = cleanVal === m.id;
-              const maxEff = m.efforts?.[m.efforts.length - 1];
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    onChange(m.id, m);
-                    setOpen(false);
-                  }}
-                  className={`mt-0.5 flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition ${
-                    selected
-                      ? 'bg-[#FFF0E3] font-semibold text-[#C85A2B]'
-                      : 'text-[#2E221B] hover:bg-[#F3ECE1]'
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate font-medium">{m.label}</span>
-                      <span className="shrink-0 rounded bg-[#EFE6D9] px-1 py-0.2 text-[9px] text-[#7A6555]">
-                        {SOURCE_BADGE[m.source]}
-                      </span>
+            {/* 可选模型列表 */}
+            <div className="max-h-56 overflow-y-auto p-1.5" role="listbox">
+              <button
+                type="button"
+                onClick={() => {
+                  onChange(undefined, undefined);
+                  closeAndRestoreFocus();
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-xs transition ${
+                  !cleanVal
+                    ? 'bg-am-selected font-semibold text-am-ink'
+                    : 'text-am-ink hover:bg-am-subtle'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="truncate">{inheritLabel}</div>
+                  {catalog?.nativeDefaultModel && (
+                    <div className="truncate font-mono text-[10px] font-normal text-am-muted">
+                      本机默认: {catalog.nativeDefaultModel}
                     </div>
-                    <div className="flex items-center gap-1.5 font-mono text-[10px] font-normal text-[#8C7767]">
-                      <span className="truncate">{m.id}</span>
-                      {maxEff && <span>· 最高 {maxEff}</span>}
+                  )}
+                </div>
+                {!cleanVal && <Check className="h-3.5 w-3.5 shrink-0 text-am-ok" />}
+              </button>
+
+              {filteredModels.map((m) => {
+                const selected = cleanVal === m.id;
+                const maxEff = m.efforts?.[m.efforts.length - 1];
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      onChange(m.id, m);
+                      closeAndRestoreFocus();
+                    }}
+                    className={`mt-0.5 flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-xs transition ${
+                      selected
+                        ? 'bg-am-selected font-semibold text-am-ink'
+                        : 'text-am-ink hover:bg-am-subtle'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-medium">{m.label}</span>
+                        <span className="shrink-0 rounded bg-am-subtle px-1 py-0.2 text-[9px] text-am-muted">
+                          {SOURCE_BADGE[m.source]}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 font-mono text-[10px] font-normal text-am-muted">
+                        <span className="truncate">{m.id}</span>
+                        {maxEff && <span>· {maxEff}</span>}
+                      </div>
                     </div>
-                  </div>
-                  {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[#C85A2B]" />}
-                </button>
-              );
-            })}
+                    {selected && <Check className="h-3.5 w-3.5 shrink-0 text-am-ok" />}
+                  </button>
+                );
+              })}
 
-            {!loading && filteredModels.length === 0 && query.trim() && (
-              <div className="py-3 text-center text-[11px] text-[#8C7767]">
-                未匹配到模型，可在下方直接输入自定义 ID
-              </div>
-            )}
-          </div>
+              {!loading && filteredModels.length === 0 && query.trim() && (
+                <div className="py-3 text-center text-[11px] text-am-muted">
+                  未找到匹配模型，可在下方直接输入 ID
+                </div>
+              )}
+            </div>
 
-          {/* 底部手动输入任意自定义模型 ID */}
-          <div className="flex items-center gap-1.5 border-t border-[#EAE0D3] bg-[#F5EFE5] p-2">
-            <input
-              value={customDraft}
-              onChange={(e) => setCustomDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  applyCustom();
-                }
-              }}
-              placeholder="或输入自定义模型 ID…"
-              className="min-w-0 flex-1 rounded-lg border border-[#E2D6C7] bg-white px-2.5 py-1 font-mono text-[11px] text-[#2E221B] placeholder-[#9E8B7C] focus:border-[#E07A48] focus:outline-none"
-            />
-            <button
-              type="button"
-              disabled={!customDraft.trim()}
-              onClick={applyCustom}
-              className="shrink-0 rounded-lg bg-[#E07A48] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-40"
-            >
-              选用
-            </button>
-          </div>
-        </div>
-      )}
+            {/* 底部手动输入任意自定义模型 ID */}
+            <div className="flex items-center gap-1.5 border-t border-am-border bg-am-subtle/60 p-2">
+              <input
+                value={customDraft}
+                onChange={(e) => setCustomDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    applyCustom();
+                  }
+                }}
+                placeholder="或手动输入模型 ID…"
+                className="min-w-0 flex-1 rounded-[8px] border border-am-border bg-am-surface px-2.5 py-1 font-mono text-[11px] text-am-ink placeholder-am-muted focus:border-am-accent focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!customDraft.trim()}
+                onClick={applyCustom}
+                className="am-btn-primary shrink-0 rounded-[8px] px-2.5 py-1 text-[11px] font-semibold disabled:opacity-40"
+              >
+                选用
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

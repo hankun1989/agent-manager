@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell } from 'electron';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEV_URL = process.env.AM_DESKTOP_URL;
@@ -253,6 +253,10 @@ function setupNativeMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function currentWindowBgColor() {
+  return nativeTheme.shouldUseDarkColors ? '#131417' : '#FFFFFF';
+}
+
 function createWindow(targetUrl) {
   const savedBounds = loadWindowBounds();
   mainWindow = new BrowserWindow({
@@ -260,7 +264,7 @@ function createWindow(targetUrl) {
     minWidth: 1024,
     minHeight: 680,
     show: false,
-    backgroundColor: '#FAF6F0',
+    backgroundColor: currentWindowBgColor(),
     icon: ICON_PATH,
     title: 'Agent Manager (AM)',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
@@ -328,6 +332,21 @@ function createWindow(targetUrl) {
 
 ipcMain.on('am:get-auth-token', (event) => {
   event.returnValue = AUTH_TOKEN;
+});
+
+ipcMain.handle('am:set-theme', (_event, mode) => {
+  const valid = mode === 'light' || mode === 'dark' || mode === 'system' ? mode : 'system';
+  nativeTheme.themeSource = valid;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBackgroundColor(currentWindowBgColor());
+  }
+  return { ok: true, isDark: nativeTheme.shouldUseDarkColors };
+});
+
+nativeTheme.on('updated', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBackgroundColor(currentWindowBgColor());
+  }
 });
 
 ipcMain.handle('am:pick-directory', async () => {

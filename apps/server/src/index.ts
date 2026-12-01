@@ -21,6 +21,7 @@ import {
   type AttachmentItem,
   type CollaborationPlan,
   type CreateRoomInput,
+  type CreateSkillInput,
   type MemoryEntry,
   type ReasoningEffort,
   type Room,
@@ -40,6 +41,14 @@ import { EventHub } from './hub.js';
 import { RoomOrchestrator } from './orchestrator.js';
 import { buildSetupAssistantPrompt } from './prompts.js';
 import { computeNextRunAt, RoutineScheduler } from './scheduler.js';
+import {
+  createCustomSkill,
+  discoverAvailableSkills,
+  getSkillDetailById,
+  importSkillFromLocalPath,
+  normalizeSkillSlug,
+  removeAmManagedSkill,
+} from './skills.js';
 import {
   cleanupRoomWorktree,
   createRoomWorktree,
@@ -163,6 +172,10 @@ export async function createServer(options?: {
       worktreeInfo = await createRoomWorktree(workspaceDir, roomId, db.dataDir);
     }
 
+    const cleanSkillIds = Array.isArray(body.skillIds)
+      ? Array.from(new Set(body.skillIds.map((s) => normalizeSkillSlug(String(s))).filter(Boolean)))
+      : undefined;
+
     const room = db.saveRoom({
       id: roomId,
       title: body.title.trim(),
@@ -174,6 +187,7 @@ export async function createServer(options?: {
       baseBranch: worktreeInfo?.baseBranch,
       executionEffort: body.executionEffort,
       memberModelChoices: body.memberModelChoices,
+      skillIds: cleanSkillIds && cleanSkillIds.length > 0 ? cleanSkillIds : undefined,
       syncMemory: body.syncMemory !== false,
       routineId: body.routineId,
       status: 'briefing',
@@ -242,6 +256,7 @@ export async function createServer(options?: {
         workspaceDir: routine.workspaceDir,
         useWorktree: routine.useWorktree,
         syncMemory: routine.syncMemory !== false,
+        skillIds: routine.skillIds,
         memberIds,
         routineId: routine.id,
         autoStartNegotiation: true,
@@ -549,6 +564,68 @@ export async function createServer(options?: {
     }
   });
 
+  // ==================== Skills（零拷贝多源技能发现、自定义创建与软链导入） ====================
+
+  app.get<{ Querystring: { workspaceDir?: string; refresh?: string } }>(
+    '/api/skills',
+    async (req) => {
+      const skills = await discoverAvailableSkills({
+        workspaceDir: req.query.workspaceDir,
+        dataDir: db.dataDir,
+        refresh: req.query.refresh === 'true',
+      });
+      return {
+        skills,
+        managedDir: path.join(db.dataDir, 'skills'),
+      };
+    },
+  );
+
+  app.get<{ Params: { id: string }; Querystring: { workspaceDir?: string } }>(
+    '/api/skills/:id',
+    async (req, reply) => {
+      const detail = await getSkillDetailById(req.params.id, {
+        workspaceDir: req.query.workspaceDir,
+        dataDir: db.dataDir,
+      });
+      if (!detail) return reply.code(404).send({ error: '未找到对应的技能文件' });
+      return { skill: detail };
+    },
+  );
+
+  app.post<{ Body: CreateSkillInput }>('/api/skills', async (req, reply) => {
+    const body = req.body;
+    if (!body?.name?.trim() || !body?.bodyMarkdown?.trim()) {
+      return reply.code(400).send({ error: '技能名称和 SKILL.md 正文不能为空' });
+    }
+    try {
+      const skill = await createCustomSkill(body, db.dataDir);
+      return reply.code(201).send({ skill });
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post<{ Body: { path: string } }>('/api/skills/import-path', async (req, reply) => {
+    if (!req.body?.path?.trim()) {
+      return reply.code(400).send({ error: '请提供本机技能目录或 SKILL.md 的路径' });
+    }
+    try {
+      const skill = await importSkillFromLocalPath(req.body.path, db.dataDir);
+      return reply.code(201).send({ skill });
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/skills/:id', async (req, reply) => {
+    const deleted = await removeAmManagedSkill(req.params.id, db.dataDir);
+    if (!deleted) {
+      return reply.code(404).send({ error: '仅支持移除 AM 技能库下自建或导入的技能条目' });
+    }
+    return { deleted: true };
+  });
+
   // ==================== Rooms & Git Worktree ====================
 
   app.get('/api/rooms', async () => ({ rooms: db.listRooms() }));
@@ -570,6 +647,7 @@ export async function createServer(options?: {
         useWorktree: Boolean(body.useWorktree),
         executionEffort: body.executionEffort,
         memberModelChoices: body.memberModelChoices,
+        skillIds: body.skillIds,
         syncMemory: body.syncMemory !== false,
         memberIds: body.memberIds,
         facilitatorId: body.facilitatorId,
@@ -753,6 +831,22 @@ export async function createServer(options?: {
     return { ok: true, room: updated };
   });
 
+  app.patch<{
+    Params: { id: string };
+    Body: { skillIds: string[] };
+  }>('/api/rooms/:id/skills', async (req, reply) => {
+    if (!Array.isArray(req.body?.skillIds)) {
+      return reply.code(400).send({ error: '请提供数组类型的 skillIds 参数' });
+    }
+    const normalized = req.body.skillIds
+      .map((s) => normalizeSkillSlug(String(s)))
+      .filter(Boolean);
+    const updated = db.updateRoomSkills(req.params.id, normalized);
+    if (!updated) return reply.code(404).send({ error: '任务群不存在' });
+    hub.broadcast({ type: 'room:updated', room: updated });
+    return { ok: true, room: updated };
+  });
+
   app.post<{ Params: { id: string }; Body: { feedback?: string } }>(
     '/api/rooms/:id/negotiate',
     async (req, reply) => {
@@ -834,6 +928,7 @@ export async function createServer(options?: {
       attachments?: AttachmentItem[];
       modelOverride?: string;
       effortOverride?: ReasoningEffort;
+      skillIds?: string[];
     };
   }>('/api/rooms/:id/messages', async (req, reply) => {
     const text = req.body?.content?.trim() ?? '';
@@ -851,6 +946,9 @@ export async function createServer(options?: {
         {
           modelOverride: req.body?.modelOverride,
           effortOverride: req.body?.effortOverride,
+          skillIds: Array.isArray(req.body?.skillIds)
+            ? req.body.skillIds.map((s) => normalizeSkillSlug(String(s))).filter(Boolean)
+            : undefined,
         },
       );
       return { message };
@@ -936,6 +1034,9 @@ export async function createServer(options?: {
       workspaceDir: body.workspaceDir ? expandHomePath(body.workspaceDir.trim()) : '',
       useWorktree: Boolean(body.useWorktree),
       syncMemory: body.syncMemory !== false,
+      skillIds: Array.isArray(body.skillIds)
+        ? body.skillIds.map((s) => normalizeSkillSlug(String(s))).filter(Boolean)
+        : undefined,
       memberIds: body.memberIds,
       scheduleKind: body.scheduleKind,
       scheduleValue: body.scheduleValue,
@@ -967,6 +1068,10 @@ export async function createServer(options?: {
             : existing.workspaceDir,
         useWorktree: req.body.useWorktree ?? existing.useWorktree,
         syncMemory: req.body.syncMemory ?? existing.syncMemory,
+        skillIds:
+          req.body.skillIds !== undefined
+            ? req.body.skillIds.map((s) => normalizeSkillSlug(String(s))).filter(Boolean)
+            : existing.skillIds,
         memberIds: req.body.memberIds ?? existing.memberIds,
         scheduleKind,
         scheduleValue,

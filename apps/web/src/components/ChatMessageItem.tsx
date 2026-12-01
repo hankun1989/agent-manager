@@ -8,6 +8,7 @@ import type {
   UsageSummary,
 } from '@am/shared';
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -64,8 +65,8 @@ function extractTextFromReactNode(node: ReactNode): string {
   return '';
 }
 
-/** 带语言标签与右上角一键复制按钮的光学代码块容器 */
-function PrismCodePre({ children }: { children?: ReactNode }) {
+/** 双态自适应代码块容器（含语言标签与右上角复制按钮） */
+function StudioCodePre({ children }: { children?: ReactNode }) {
   const [copied, setCopied] = useState(false);
 
   const { lang, rawCode } = useMemo(() => {
@@ -89,17 +90,23 @@ function PrismCodePre({ children }: { children?: ReactNode }) {
   };
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-xl border border-[#E6D8C7] bg-[#F8F2E8]">
-      <div className="flex items-center justify-between border-b border-[#EAE0D2] bg-[#F2E9DC]/85 px-3 py-1.5 text-[10px]">
-        <span className="font-mono font-semibold tracking-wider text-[#8C7767]">
+    <div
+      style={{ backgroundColor: 'var(--am-code-bg)' }}
+      className="my-2.5 overflow-hidden rounded-xl border border-am-border"
+    >
+      <div
+        style={{ backgroundColor: 'var(--am-code-head)' }}
+        className="flex items-center justify-between border-b border-am-border px-3 py-1.5 text-[10px]"
+      >
+        <span className="font-mono font-semibold tracking-wider text-am-muted">
           {lang || 'CODE'}
         </span>
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1 rounded-md border border-[#DFD2C1] bg-white/90 px-2 py-0.5 font-medium text-[#5A483B] transition hover:border-[#E07A48] hover:text-[#C85A2B]"
+          className="am-pressable inline-flex items-center gap-1 rounded-[6px] border border-am-border bg-am-surface px-2 py-0.5 font-medium text-am-soft hover:border-am-border-strong hover:text-am-ink"
         >
-          {copied ? <Check className="h-2.5 w-2.5 text-[#2F7A57]" /> : <Copy className="h-2.5 w-2.5" />}
+          {copied ? <Check className="h-2.5 w-2.5 text-am-ok" /> : <Copy className="h-2.5 w-2.5" />}
           <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
@@ -111,7 +118,7 @@ function PrismCodePre({ children }: { children?: ReactNode }) {
 }
 
 const MARKDOWN_COMPONENTS: Components = {
-  pre: ({ children }) => <PrismCodePre>{children}</PrismCodePre>,
+  pre: ({ children }) => <StudioCodePre>{children}</StudioCodePre>,
 };
 
 interface Props {
@@ -131,7 +138,8 @@ interface Props {
 }
 
 /**
- * 独立 memo 化的单条消息组件：隔离高频流式 delta 与秒表跳动，避免长对话整树重渲染
+ * 独立 memo 化的单条消息组件：
+ * 去盒化文档排版（自适应纯白日光与石墨深色模式）
  */
 export const ChatMessageItem = memo(function ChatMessageItem({
   msg,
@@ -153,6 +161,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
 
   const traceStepCount = useMemo(() => countTraceSteps(msg.thinking), [msg.thinking]);
 
+  // 1. 高危/跨区操作交互式授权卡
   if (msg.kind === 'permission_card' && msg.metadata?.permission) {
     const perm = msg.metadata.permission as PendingPermissionRequest;
     const isPending = perm.status === 'pending';
@@ -167,49 +176,50 @@ export const ChatMessageItem = memo(function ChatMessageItem({
     };
 
     return (
-      <div className="my-2 overflow-hidden rounded-3xl border border-[#F0B892] bg-[#FFF9F3] shadow-[0_8px_24px_rgba(180,95,40,0.10)]">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F2DFCF] bg-gradient-to-r from-[#FFF0E2] to-[#FFF8F1] px-5 py-3.5">
+      <div className="am-paper-card my-2 overflow-hidden rounded-2xl border-am-warn/40">
+        <div className="h-0.5 w-full bg-am-warn" />
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-am-border bg-am-warn-soft/50 px-5 py-3">
           <div className="flex items-center gap-2">
-            <ShieldAlert className="h-4 w-4 text-[#C85A2B]" />
-            <span className="text-xs font-bold text-[#2E221B]">
+            <ShieldAlert className="h-4 w-4 text-am-warn" />
+            <span className="text-[13px] font-semibold text-am-ink">
               {perm.agentName} 请求敏感操作授权
             </span>
             <span
-              className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+              className={`rounded-[6px] px-2 py-0.5 text-[10px] font-semibold ${
                 perm.riskLevel === 'high'
-                  ? 'bg-[#FFE4E4] text-[#B83B3B]'
-                  : 'bg-[#FEF3DF] text-[#B86A14]'
+                  ? 'bg-am-danger-soft text-am-danger'
+                  : 'bg-am-warn-soft text-am-warn'
               }`}
             >
               {perm.riskLevel === 'high' ? '高危命令' : '跨区路径'}
             </span>
           </div>
           {perm.status === 'approved' && (
-            <span className="flex items-center gap-1 text-xs font-semibold text-[#2E7D58]">
-              <CheckCircle2 className="h-3.5 w-3.5" /> 你已允许本次操作
+            <span className="flex items-center gap-1 text-xs font-semibold text-am-ok">
+              <CheckCircle2 className="h-3.5 w-3.5" /> 已允许执行
             </span>
           )}
           {perm.status === 'rejected' && (
-            <span className="flex items-center gap-1 text-xs font-semibold text-[#B83B3B]">
-              <XCircle className="h-3.5 w-3.5" /> 已拒绝该操作
+            <span className="flex items-center gap-1 text-xs font-semibold text-am-danger">
+              <XCircle className="h-3.5 w-3.5" /> 已拒绝执行
             </span>
           )}
           {perm.status === 'cancelled' && (
-            <span className="text-xs font-medium text-[#8C7767]">已随任务暂停取消</span>
+            <span className="text-xs font-medium text-am-muted">已随任务暂停取消</span>
           )}
         </div>
-        <div className="space-y-2 px-5 py-3.5 text-xs">
-          <div className="font-semibold text-[#4A3A2E]">操作：{perm.toolTitle}</div>
-          <pre className="overflow-x-auto rounded-xl border border-[#EDE0D1] bg-white px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-[#5A483B]">
+        <div className="space-y-2.5 px-5 py-3.5 text-xs">
+          <div className="font-medium text-am-soft">操作：{perm.toolTitle}</div>
+          <pre className="overflow-x-auto rounded-[10px] border border-am-border bg-am-subtle px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-am-ink">
             {perm.detail}
           </pre>
           {isPending && (
-            <div className="flex items-center justify-end gap-2 pt-1.5">
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={permBusy}
                 onClick={() => void handleDecision('reject')}
-                className="rounded-2xl border border-[#E5C9C9] bg-white px-4 py-1.5 text-xs font-semibold text-[#B83B3B] hover:bg-[#FFF2F2] disabled:opacity-50"
+                className="am-pressable rounded-[10px] border border-am-danger/30 bg-am-surface px-3.5 py-1.5 text-xs font-medium text-am-danger hover:bg-am-danger-soft disabled:opacity-50"
               >
                 拒绝此操作
               </button>
@@ -217,7 +227,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                 type="button"
                 disabled={permBusy}
                 onClick={() => void handleDecision('approve')}
-                className="rounded-2xl bg-gradient-to-r from-[#3F8E68] to-[#2F7A57] px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-50"
+                className="am-btn-sage rounded-[10px] px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
               >
                 {permBusy ? '确认中…' : '允许本次执行'}
               </button>
@@ -228,6 +238,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
     );
   }
 
+  // 2. 立项拍板书页
   if (msg.kind === 'plan_card' && msg.metadata?.plan) {
     const cardPlan = msg.metadata.plan as CollaborationPlan;
     return (
@@ -242,6 +253,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
     );
   }
 
+  // 3. 任务完结用量报告卡
   if (msg.kind === 'usage_card' && msg.metadata?.usage) {
     return (
       <UsageSummaryCard
@@ -252,36 +264,46 @@ export const ChatMessageItem = memo(function ChatMessageItem({
     );
   }
 
+  // 4. 系统消息：错误保持醒目提示面，常规阶段推进收束为精致分隔线
   if (msg.senderType === 'system') {
-    const isErr = msg.kind === 'error';
+    if (msg.kind === 'error') {
+      return (
+        <div className="my-1.5 flex items-start gap-2.5 rounded-xl border border-am-danger/30 bg-am-danger-soft px-4 py-2.5 text-xs text-am-danger">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <div className="min-w-0 flex-1 am-markdown [&_p]:!text-xs [&_p]:!text-am-danger">
+            <Markdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
+              {msg.content}
+            </Markdown>
+          </div>
+        </div>
+      );
+    }
+
     const isStepStart = msg.kind === 'step_start';
     return (
-      <div
-        className={`rounded-2xl border px-4 py-2.5 text-xs ${
-          isErr
-            ? 'border-[#F3C2C2] bg-[#FFF3F3] text-[#B83B3B]'
-            : isStepStart
-              ? 'border-[#BCE2CE] bg-[#EFFAF4] text-[#266B4C]'
-              : 'border-[#EAE0D3] bg-[#F6F0E6] text-[#665345]'
-        }`}
-      >
-        <div className="am-markdown">
-          <Markdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
-            {msg.content}
-          </Markdown>
+      <div className="my-2 flex items-center gap-3 py-1">
+        <div className="h-px w-6 shrink-0 bg-am-border-strong" />
+        <div className="flex min-w-0 flex-1 items-baseline gap-2 text-[12px] leading-relaxed text-am-soft">
+          <span
+            className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
+              isStepStart ? 'bg-am-ok' : 'bg-am-muted'
+            }`}
+          />
+          <div className="min-w-0 flex-1 [&_code]:rounded [&_code]:bg-am-subtle [&_code]:px-1 [&_code]:font-mono [&_code]:text-[11px] [&_code]:text-am-ink [&_p]:inline [&_strong]:font-semibold [&_strong]:text-am-ink">
+            <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
+          </div>
         </div>
+        <div className="h-px flex-1 bg-am-border" />
       </div>
     );
   }
 
+  // 5. 用户发言：现代纯净气泡（浅色极简浅灰石色、深色石墨气泡，类似 Codex / Linear 质感）
   if (msg.senderType === 'user') {
     const msgAtts = (msg.metadata?.attachments as AttachmentItem[] | undefined) ?? [];
     return (
-      <div className="flex justify-end">
-        <div className="max-w-[82%] rounded-3xl rounded-tr-md border border-[#F4C9A8] bg-[#FFF0E3] px-4 py-3 text-sm text-[#3B281B] shadow-[0_2px_10px_rgba(200,110,50,0.08)]">
-          <div className="mb-1 flex items-center justify-end gap-2 text-[11px] text-[#C05A2B]">
-            <span className="font-semibold">{msg.senderName}</span>
-          </div>
+      <div className="my-1.5 flex justify-end">
+        <div className="max-w-[80%] rounded-2xl rounded-tr-[5px] border border-am-border bg-am-user-bubble px-4 py-2.5 text-[14.5px] text-am-ink">
           {msg.content && (
             <div className="am-markdown">
               <Markdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
@@ -295,6 +317,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
     );
   }
 
+  // 6. Agent 成员发言：去盒化直接落在纯净画布上
   const isErrBubble = msg.kind === 'error';
   const isMsgStreaming = !isErrBubble && (Boolean(msg.metadata?.streaming) || Boolean(activity));
   const startedIso = String(activity?.startedAt ?? msg.metadata?.startedAt ?? msg.createdAt);
@@ -302,93 +325,76 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   const finishedDurationMs =
     typeof msg.metadata?.durationMs === 'number' ? msg.metadata.durationMs : undefined;
   const liveDetail =
-    activity?.detail || extractLatestThoughtLine(msg.thinking) || '正在唤醒进程并梳理上下文…';
+    activity?.detail || extractLatestThoughtLine(msg.thinking) || '正在梳理上下文…';
+  const modelId = typeof msg.metadata?.modelId === 'string' ? msg.metadata.modelId : '';
 
   return (
-    <div className="flex items-start gap-3">
-      <div
-        className={`relative shrink-0 rounded-2xl transition ${
-          isMsgStreaming ? 'ring-2 ring-[#E07A48]/45 animate-pulse' : ''
-        }`}
-      >
-        <AgentAvatar agent={agent} nameFallback={msg.senderName} size="md" />
+    <article className="grid grid-cols-[32px_minmax(0,1fr)] items-start gap-3.5 py-2">
+      <div className="pt-0.5">
+        <AgentAvatar
+          agent={agent}
+          nameFallback={msg.senderName}
+          size="md"
+          working={isMsgStreaming}
+        />
       </div>
-      <div
-        className={`min-w-0 flex-1 rounded-3xl rounded-tl-md border px-4 py-3 shadow-[0_2px_10px_rgba(120,85,50,0.05)] transition ${
-          isErrBubble
-            ? 'border-[#F3C8C8] bg-[#FFF6F6]'
-            : isMsgStreaming
-              ? 'border-[#E07A48]/55 bg-white ring-1 ring-[#F4C9A8]/55'
-              : 'border-[#EAE0D3] bg-white'
-        }`}
-      >
-        <div className="mb-1.5 flex flex-wrap items-center gap-2">
-          <span className="text-xs font-bold text-[#2E221B]">{msg.senderName}</span>
+
+      <div className="min-w-0">
+        <header className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-[13px] font-semibold text-am-ink">{msg.senderName}</span>
           {msg.roleBadge && (
-            <span className="rounded-lg bg-[#FFF0E3] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
+            <span className="rounded-[5px] bg-am-subtle px-1.5 py-0.5 text-[11px] font-medium text-am-soft">
               {msg.roleBadge}
             </span>
           )}
-          {typeof msg.metadata?.modelId === 'string' && msg.metadata.modelId && (
-            <span className="rounded-md border border-[#E8DECFC0] bg-[#FAF5EC] px-1.5 py-0.5 font-mono text-[10px] text-[#6E5B4D]">
-              {msg.metadata.modelId}
-            </span>
-          )}
-          {isMsgStreaming ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-[#F0C8A8] bg-[#FFF4EB] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
-              <Loader2 className="h-2.5 w-2.5 animate-spin" />
-              正在工作 · {elapsedLabel}
-            </span>
-          ) : finishedDurationMs ? (
-            <span className="rounded-full bg-[#F4ECE0] px-2 py-0.5 text-[10px] text-[#7A6555]">
-              已执行 {(finishedDurationMs / 1000).toFixed(1)}s
-            </span>
-          ) : null}
-          <span className="text-[10px] text-[#A28F80]">
-            {new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
-              hour: '2-digit',
-              minute: '2-digit',
-              second: '2-digit',
-            })}
+          {modelId && <span className="font-mono text-[11px] text-am-muted">{modelId}</span>}
+          <span className="am-tabular text-[11px] text-am-muted">
+            {isMsgStreaming ? (
+              <span className="inline-flex items-center gap-1 font-medium text-am-ok">
+                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                运行中 {elapsedLabel}
+              </span>
+            ) : (
+              <>
+                {finishedDurationMs ? `${(finishedDurationMs / 1000).toFixed(1)}s · ` : ''}
+                {new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </>
+            )}
           </span>
-        </div>
+        </header>
 
         {(Boolean(msg.thinking) || isMsgStreaming) && (
-          <div className="mb-2.5 overflow-hidden rounded-xl border border-[#EDE2D3] bg-[#FAF6F0]">
+          <div className="mb-2">
             <button
               type="button"
               onClick={() => setIsThinkingOpen((v) => !v)}
-              className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] font-medium text-[#6E5B4D] transition hover:bg-[#F5EDE1] hover:text-[#2E221B]"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-[8px] px-2 py-1 -ml-2 text-left text-[12px] text-am-soft transition hover:bg-am-subtle hover:text-am-ink"
             >
-              {isMsgStreaming ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E07A48]" />
+              {isThinkingOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-am-muted" />
               ) : (
-                <Sparkles className="h-3 w-3 shrink-0 text-[#D97736]" />
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-am-muted" />
               )}
-              <span className="shrink-0 font-semibold text-[#4A3A2E]">
+              {isMsgStreaming ? <Sparkles className="h-3 w-3 shrink-0 text-am-accent" /> : null}
+              <span className="am-tabular shrink-0 font-medium">
                 {isMsgStreaming
-                  ? `正在思考与调用工具 · ${elapsedLabel}`
-                  : `已思考${finishedDurationMs ? ` ${(finishedDurationMs / 1000).toFixed(1)}s` : ''} · ${traceStepCount} 条轨迹`}
+                  ? '正在思考与调用工具'
+                  : `思考过程${traceStepCount > 0 ? ` (${traceStepCount} 步)` : ''}`}
               </span>
               {!isThinkingOpen && (
-                <span className="ml-1 min-w-0 flex-1 truncate font-mono text-[10px] font-normal text-[#8C7767]">
-                  · {liveDetail}
+                <span className="min-w-0 truncate font-mono text-[11px] text-am-muted">
+                  {liveDetail}
                 </span>
               )}
-              <span className="ml-auto flex shrink-0 items-center gap-0.5 text-[10px] text-[#9E8B7C]">
-                {isThinkingOpen ? '收起' : '展开明细'}
-                {isThinkingOpen ? (
-                  <ChevronDown className="h-3 w-3" />
-                ) : (
-                  <ChevronRight className="h-3 w-3" />
-                )}
-              </span>
             </button>
-            {isMsgStreaming && <div className="am-shimmer-bar h-0.5 w-full" />}
+
             {isThinkingOpen && msg.thinking && (
-              <div className="border-t border-[#EDE2D3] bg-[#FCF9F4]">
-                <div className="flex items-center justify-between border-b border-[#F2E9DC] px-3 py-1 text-[10px] text-[#8C7767]">
-                  <span>原始思考与工具执行日志</span>
+              <div className="mt-1.5 overflow-hidden rounded-xl border border-am-border bg-am-subtle/60">
+                <div className="flex items-center justify-between border-b border-am-border px-3 py-1 text-[10px] text-am-muted">
+                  <span>思考与工具调用轨迹</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -396,13 +402,13 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                       setTraceCopied(true);
                       setTimeout(() => setTraceCopied(false), 1500);
                     }}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-white hover:text-[#C85A2B]"
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-am-surface hover:text-am-ink"
                   >
                     <Copy className="h-2.5 w-2.5" />
-                    {traceCopied ? '已复制' : '复制轨迹'}
+                    {traceCopied ? '已复制' : '复制'}
                   </button>
                 </div>
-                <pre className="max-h-60 overflow-y-auto px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#6E5B4D]">
+                <pre className="max-h-60 overflow-y-auto px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-am-soft">
                   {msg.thinking}
                 </pre>
               </div>
@@ -410,32 +416,28 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           </div>
         )}
 
-        {!msg.content && isMsgStreaming ? (
-          <div className="flex items-center gap-2 text-xs text-[#6E5B4D]">
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E07A48]" />
-            <span className="truncate">{liveDetail}</span>
-          </div>
-        ) : (
-          <>
-            <div className={`am-markdown ${isErrBubble ? 'text-[#B83B3B]' : ''}`}>
+        {isErrBubble ? (
+          <div className="rounded-xl border border-am-danger/30 bg-am-danger-soft px-3.5 py-2.5 text-xs text-am-danger">
+            <div className="am-markdown [&_p]:!text-am-danger">
               <Markdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
                 {msg.content}
               </Markdown>
             </div>
-            {isMsgStreaming && Boolean(msg.content.trim()) && (
-              <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#F2D9C2] bg-[#FFF8F2] px-3 py-1.5 text-[11px] text-[#8C5B38]">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#E07A48]" />
-                  <span className="truncate">
-                    <strong>{msg.senderName}</strong> 正在继续执行：{liveDetail}
-                  </span>
-                </span>
-                <span className="shrink-0 font-mono text-[10px] text-[#B86A14]">{elapsedLabel}</span>
-              </div>
-            )}
-          </>
+          </div>
+        ) : !msg.content && isMsgStreaming ? (
+          <div className="flex items-center gap-2 py-0.5 text-[13px] text-am-muted">
+            <span className="truncate">{liveDetail}</span>
+          </div>
+        ) : (
+          <div className="max-w-[74ch]">
+            <div className="am-markdown">
+              <Markdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
+                {msg.content}
+              </Markdown>
+            </div>
+          </div>
         )}
       </div>
-    </div>
+    </article>
   );
 });

@@ -12,19 +12,17 @@ import type {
   RoomGitStatus,
   RoomStatus,
   RoutineTask,
+  SkillSummary,
   UsageAnalyticsResponse,
   UsageSummary,
 } from '@am/shared';
 import {
-  Activity,
   ArrowDown,
   ArrowUp,
   BarChart3,
   Brain,
   CalendarClock,
   Check,
-  CheckCircle2,
-  Clock,
   Columns2,
   Copy,
   Database,
@@ -38,6 +36,8 @@ import {
   Link2,
   Loader2,
   MessageSquarePlus,
+  Monitor,
+  Moon,
   PanelLeft,
   PanelRight,
   Paperclip,
@@ -48,11 +48,13 @@ import {
   RotateCcw,
   Settings2,
   Sparkles,
+  Sun,
   Trash2,
   Upload,
   UserMinus,
   UserPlus,
   Users,
+  Wand2,
   X,
   Zap,
 } from 'lucide-react';
@@ -74,6 +76,7 @@ import { AgentAvatar } from './components/AgentAvatar';
 import { AttachmentList } from './components/AttachmentList';
 import { ChatMessageItem, formatElapsed } from './components/ChatMessageItem';
 import { ModelPicker } from './components/ModelPicker';
+import { SkillPickerPopover } from './components/SkillPickerPopover';
 import { UsageSummaryCard } from './components/UsageSummaryCard';
 
 // 按需懒加载管理与统计大盘弹窗，保持首屏主包极致轻快
@@ -89,6 +92,9 @@ const MemoryModal = lazy(() =>
 const RoutinesModal = lazy(() =>
   import('./components/RoutinesModal').then((m) => ({ default: m.RoutinesModal })),
 );
+const SkillsModal = lazy(() =>
+  import('./components/SkillsModal').then((m) => ({ default: m.SkillsModal })),
+);
 const UsageAnalyticsModal = lazy(() =>
   import('./components/UsageAnalyticsModal').then((m) => ({ default: m.UsageAnalyticsModal })),
 );
@@ -100,25 +106,37 @@ function fmtShortTokens(n: number): string {
 }
 
 const STATUS_META: Record<RoomStatus, { label: string; dot: string; badge: string }> = {
-  briefing: { label: '筹备中', dot: 'bg-[#A69282]', badge: 'bg-[#EFE6D9] text-[#6E5B4D]' },
+  briefing: { label: '筹备中', dot: 'bg-am-muted', badge: 'bg-am-subtle text-am-soft' },
   negotiating: {
-    label: '围炉协商中',
-    dot: 'bg-[#E59235] animate-pulse',
-    badge: 'bg-[#FEF3DF] text-[#B86A14]',
+    label: '协商分工中',
+    dot: 'bg-am-warn',
+    badge: 'bg-am-warn-soft text-am-warn',
   },
   pending_approval: {
     label: '等你拍板',
-    dot: 'bg-[#E07A48] animate-pulse',
-    badge: 'bg-[#FFE8D6] text-[#BF5322]',
+    dot: 'bg-am-accent',
+    badge: 'bg-am-accent-soft text-am-accent',
   },
   executing: {
-    label: '齐心协作中',
-    dot: 'bg-[#3F8E68] animate-pulse',
-    badge: 'bg-[#E8F6EE] text-[#2B7351]',
+    label: '协作执行中',
+    dot: 'bg-am-ok',
+    badge: 'bg-am-ok-soft text-am-ok',
   },
-  paused: { label: '已暂停', dot: 'bg-[#D97736]', badge: 'bg-[#FDEEE3] text-[#B55921]' },
-  completed: { label: '已完成', dot: 'bg-[#35855E]', badge: 'bg-[#E5F5EC] text-[#266B4C]' },
+  paused: { label: '已暂停', dot: 'bg-am-warn', badge: 'bg-am-warn-soft text-am-warn' },
+  completed: { label: '已完成', dot: 'bg-am-ok', badge: 'bg-am-ok-soft text-am-ok' },
 };
+
+type ThemeMode = 'system' | 'light' | 'dark';
+
+function readStoredTheme(): ThemeMode {
+  try {
+    const raw = window.localStorage.getItem('am.theme');
+    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
+  } catch {
+    // ignore
+  }
+  return 'system';
+}
 
 const PHASE_STEPS: Array<{ key: RoomStatus[]; label: string }> = [
   { key: ['briefing'], label: '1.建群' },
@@ -164,6 +182,7 @@ function readStoredNum(key: string, fallback: number, min: number, max: number):
 
 export function App() {
   const [agents, setAgents] = useState<AgentConfig[]>([]);
+  const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [routines, setRoutines] = useState<RoutineTask[]>([]);
@@ -183,6 +202,9 @@ export function App() {
   const [gitNotice, setGitNotice] = useState<string | null>(null);
   const [defaultWorkspaceDir, setDefaultWorkspaceDir] = useState('');
 
+  // 外观主题（默认 system 跟随系统深浅色，支持一键切换 light 纯白 / dark 石墨深色）
+  const [themeMode, setThemeMode] = useState<ThemeMode>(readStoredTheme);
+
   // 三栏自由收起/弹出 + 鼠标拖拽宽度（持久化到 localStorage）
   const [showLeftPane, setShowLeftPane] = useState(() => readStoredBool('am.pane.left', true));
   const [showCenterPane, setShowCenterPane] = useState(() => readStoredBool('am.pane.center', true));
@@ -200,6 +222,7 @@ export function App() {
   const [showCreateRoom, setShowCreateRoom] = useState(false);
   const [showMemories, setShowMemories] = useState(false);
   const [showRoutines, setShowRoutines] = useState(false);
+  const [showSkills, setShowSkills] = useState(false);
   const [showUsageDashboard, setShowUsageDashboard] = useState(false);
   const [usageAnalytics, setUsageAnalytics] = useState<UsageAnalyticsResponse | null>(null);
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
@@ -248,7 +271,7 @@ export function App() {
 
   const loadBootstrap = useCallback(async () => {
     // 首屏仅请求 limit=0 的极轻量自然日聚合摘要（< 1KB），绝不在启动时拉取成百上千条调用流水
-    const [healthRes, agentsRes, roomsRes, memRes, rtnRes, usageRes, analyticsRes] =
+    const [healthRes, agentsRes, roomsRes, memRes, rtnRes, usageRes, analyticsRes, skillsRes] =
       await Promise.all([
         api.health(),
         api.listAgents(),
@@ -257,6 +280,7 @@ export function App() {
         api.listRoutines(),
         api.getGlobalUsage(),
         api.getUsageAnalytics(0).catch(() => null),
+        api.listSkills().catch(() => null),
       ]);
 
     let initialTargetId = activeRoomIdRef.current;
@@ -283,6 +307,7 @@ export function App() {
     setRoutines(rtnRes.routines);
     setGlobalUsage(usageRes.usage);
     if (analyticsRes) setUsageAnalytics(analyticsRes);
+    if (skillsRes) setSkills(skillsRes.skills);
 
     if (initialDetail && !activeRoomIdRef.current && initialTargetId) {
       syncEventCursor(initialDetail.latestSeq);
@@ -321,6 +346,11 @@ export function App() {
   const refreshRoutines = useCallback(async () => {
     const res = await api.listRoutines();
     setRoutines(res.routines);
+  }, []);
+
+  const refreshSkills = useCallback(async (force = false, wsDir?: string) => {
+    const res = await api.listSkills(wsDir, force).catch(() => null);
+    if (res) setSkills(res.skills);
   }, []);
 
   const refreshGit = useCallback(async (roomId: string) => {
@@ -553,6 +583,13 @@ export function App() {
     [rooms, activeRoomId],
   );
 
+  // 切换任务群且绑定目录变化时，增量刷新该项目的本地 .agents/skills 目录
+  useEffect(() => {
+    const ws = activeRoom?.worktreePath || activeRoom?.workspaceDir || defaultWorkspaceDir;
+    if (!bootstrapped) return;
+    void refreshSkills(false, ws);
+  }, [activeRoom?.worktreePath, activeRoom?.workspaceDir, defaultWorkspaceDir, bootstrapped, refreshSkills]);
+
   // 关键体验优化：useLayoutEffect 在浏览器绘制像素前同步将 scrollTop 锚定到底部，彻底消除“先闪现顶部再往下瀑布滚动”
   useLayoutEffect(() => {
     const el = chatScrollRef.current;
@@ -619,6 +656,35 @@ export function App() {
       window.removeEventListener('focus', syncOnVisible);
     };
   }, [activeRoom?.id, showCenterPane, snapChatToBottomInstant]);
+
+  // 外观主题同步：默认跟随 macOS 系统 prefers-color-scheme 自动切换纯白/石墨深色，并同步通知桌面端窗口
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const applyTheme = () => {
+      const isDark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+      document.documentElement.classList.toggle('dark', isDark);
+      document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+    };
+    applyTheme();
+    try {
+      window.localStorage.setItem('am.theme', themeMode);
+    } catch {
+      // ignore
+    }
+    window.amDesktop?.setTheme?.(themeMode);
+
+    if (themeMode === 'system') {
+      mq.addEventListener('change', applyTheme);
+      return () => mq.removeEventListener('change', applyTheme);
+    }
+    return undefined;
+  }, [themeMode]);
+
+  const cycleThemeMode = useCallback(() => {
+    setThemeMode((prev) =>
+      prev === 'system' ? 'light' : prev === 'light' ? 'dark' : 'system',
+    );
+  }, []);
 
   // 持久化三栏显隐与自由宽度设置
   useEffect(() => {
@@ -930,6 +996,24 @@ export function App() {
     }
   };
 
+  const handleToggleRoomSkill = async (skillId: string) => {
+    if (!activeRoom) return;
+    const current = activeRoom.skillIds ?? [];
+    const next = current.includes(skillId)
+      ? current.filter((id) => id !== skillId)
+      : [...current, skillId];
+    try {
+      const { room } = await api.updateRoomSkills(activeRoom.id, next);
+      setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
+    } catch (err) {
+      window.alert(`切换房间技能失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const insertSkillMention = (skillId: string) => {
+    setInputText((prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}$${skillId} `);
+  };
+
   const handleSend = async (renegotiate = false) => {
     if (!activeRoom || sending || (!inputText.trim() && pendingAttachments.length === 0)) return;
     const text = inputText.trim();
@@ -1156,61 +1240,89 @@ export function App() {
     }
   };
 
-  /** 右上角仿 Antigravity 风格的三窗口独立显隐切换按钮组 */
-  const renderPaneToggles = () => (
-    <div className="flex items-center gap-0.5 rounded-xl border border-[#E5D9C9] bg-[#FAF5EC] p-0.5 shadow-2xs">
-      <button
-        type="button"
-        onClick={() => togglePane('left')}
-        title={`${showLeftPane ? '隐藏' : '弹出'}左栏：房间与成员 (⌘B)`}
-        className={`rounded-lg p-1.5 transition ${
-          showLeftPane
-            ? 'bg-white text-[#C85A2B] shadow-2xs'
-            : 'text-[#8C7767] hover:bg-white/60 hover:text-[#3A2B20]'
-        }`}
-      >
-        <PanelLeft className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={() => togglePane('center')}
-        title={`${showCenterPane ? '隐藏' : '弹出'}中栏：群聊对话主窗口 (⌘M)`}
-        className={`rounded-lg p-1.5 transition ${
-          showCenterPane
-            ? 'bg-white text-[#C85A2B] shadow-2xs'
-            : 'text-[#8C7767] hover:bg-white/60 hover:text-[#3A2B20]'
-        }`}
-      >
-        <Columns2 className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={() => togglePane('right')}
-        title={`${showRightPane ? '隐藏' : '弹出'}右栏：流程 / 产物 / Git / 用量 (⌘J)`}
-        className={`rounded-lg p-1.5 transition ${
-          showRightPane
-            ? 'bg-white text-[#C85A2B] shadow-2xs'
-            : 'text-[#8C7767] hover:bg-white/60 hover:text-[#3A2B20]'
-        }`}
-      >
-        <PanelRight className="h-3.5 w-3.5" />
-      </button>
-    </div>
-  );
+  /** 右上角外观模式（跟随系统 / 纯白浅色 / 石墨深色）+ 三栏显隐切换槽 */
+  const renderPaneToggles = () => {
+    const themeLabel =
+      themeMode === 'system'
+        ? '外观：跟随系统（点击切换为纯白浅色）'
+        : themeMode === 'light'
+          ? '外观：纯白浅色（点击切换为石墨深色）'
+          : '外观：石墨深色（点击切换回跟随系统）';
+    return (
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={cycleThemeMode}
+          title={themeLabel}
+          className="am-pressable flex h-7 items-center gap-1 rounded-[9px] border border-am-border bg-am-surface px-2 text-[11px] font-medium text-am-soft shadow-2xs hover:bg-am-subtle hover:text-am-ink"
+        >
+          {themeMode === 'system' ? (
+            <Monitor className="h-3.5 w-3.5" />
+          ) : themeMode === 'light' ? (
+            <Sun className="h-3.5 w-3.5" />
+          ) : (
+            <Moon className="h-3.5 w-3.5" />
+          )}
+          <span className="hidden 2xl:inline">
+            {themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '浅色' : '深色'}
+          </span>
+        </button>
+
+        <div className="flex items-center gap-0.5 rounded-[10px] bg-am-subtle p-0.5">
+          <button
+            type="button"
+            onClick={() => togglePane('left')}
+            title={`${showLeftPane ? '隐藏' : '弹出'}左栏：房间索引 (⌘B)`}
+            className={`rounded-[8px] p-1.5 transition ${
+              showLeftPane
+                ? 'bg-am-surface text-am-ink shadow-2xs'
+                : 'text-am-muted hover:text-am-ink'
+            }`}
+          >
+            <PanelLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => togglePane('center')}
+            title={`${showCenterPane ? '隐藏' : '弹出'}中栏：对话主画布 (⌘M)`}
+            className={`rounded-[8px] p-1.5 transition ${
+              showCenterPane
+                ? 'bg-am-surface text-am-ink shadow-2xs'
+                : 'text-am-muted hover:text-am-ink'
+            }`}
+          >
+            <Columns2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => togglePane('right')}
+            title={`${showRightPane ? '隐藏' : '弹出'}右栏：步骤 / 产物 / Git / 用量 (⌘J)`}
+            className={`rounded-[8px] p-1.5 transition ${
+              showRightPane
+                ? 'bg-am-surface text-am-ink shadow-2xs'
+                : 'text-am-muted hover:text-am-ink'
+            }`}
+          >
+            <PanelRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#FAF6F0] text-[#2F241D]">
-      {/* ==================== 左栏：温润原木燕麦侧边栏（支持一键隐藏/弹出与拖拽宽度） ==================== */}
+    <div className="flex h-screen w-screen overflow-hidden bg-am-canvas text-am-ink">
+      {/* ==================== 左栏：安静的房间索引栏（浅灰瓷侧栏 + 纯白主画布层次分明） ==================== */}
       {showLeftPane && (
         <aside
           style={showCenterPane || showRightPane ? { width: `${leftWidth}px` } : undefined}
-          className={`flex flex-col border-r border-[#E6DBCD] bg-[#F4EDE2] ${
+          className={`flex flex-col border-r border-am-border bg-am-sidebar ${
             showCenterPane || showRightPane ? 'shrink-0' : 'min-w-0 flex-1'
           }`}
         >
-          {/* Brand（固定 h-14 = 56px，与中栏、右栏顶栏底边线 100% 像素级齐平） */}
+          {/* 唯一品牌位（固定 h-14 = 56px，与中栏、右栏顶栏底线严格齐平） */}
           <div
-            className={`am-drag-region flex h-14 shrink-0 items-center justify-between border-b border-[#E6DBCD] px-3.5 ${
+            className={`am-drag-region flex h-14 shrink-0 items-center justify-between border-b border-am-border px-3.5 ${
               isMac ? 'pl-20' : ''
             }`}
           >
@@ -1218,194 +1330,194 @@ export function App() {
               <img
                 src="/am-logo.png"
                 alt="Agent Manager Logo"
-                className="h-7.5 w-7.5 shrink-0 rounded-xl border border-[#E5D7C6] bg-white object-cover shadow-xs"
+                className="h-7 w-7 shrink-0 rounded-[9px] border border-am-border bg-am-surface object-cover shadow-2xs"
               />
-              <div className="truncate text-[14px] font-bold tracking-tight text-[#2E221B]">
+              <div className="truncate text-[13.5px] font-semibold tracking-tight text-am-ink">
                 Agent Manager
               </div>
             </div>
             {!showCenterPane && !showRightPane && renderPaneToggles()}
           </div>
 
-        {/* 主操作按钮组 */}
-        <div className="space-y-2 p-3">
-          <button
-            onClick={() => setShowCreateRoom(true)}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-3 py-2.5 text-xs font-semibold text-white shadow-md shadow-[#E07A48]/25 transition hover:opacity-95"
-          >
-            <MessageSquarePlus className="h-4 w-4" />
-            拉一个新任务群
-          </button>
-
-          <button
-            onClick={() => setShowRegistry(true)}
-            className="flex w-full items-center justify-between rounded-2xl border border-[#E5D9C9] bg-white/90 px-3 py-2 text-xs font-medium text-[#4A3A2E] shadow-2xs transition hover:border-[#D6C5B0] hover:bg-white"
-          >
-            <span className="flex items-center gap-2">
-              <Settings2 className="h-3.5 w-3.5 text-[#D96B38]" />
-              管理本机 CLI
-            </span>
-            <span className="rounded-lg bg-[#FFF0E3] px-1.5 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
-              {enabledAgents.length} 在家
-            </span>
-          </button>
-
-          <div className="grid grid-cols-2 gap-1.5">
+          {/* 顶部主动作：直接发起新协作，下方紧接房间列表 */}
+          <div className="px-3 pt-3 pb-2">
             <button
-              onClick={() => setShowMemories(true)}
-              className="flex items-center justify-between rounded-2xl border border-[#E5D9C9] bg-white/90 px-2.5 py-2 text-[11px] font-medium text-[#4A3A2E] transition hover:bg-white"
+              type="button"
+              onClick={() => setShowCreateRoom(true)}
+              className="am-btn-primary flex h-9 w-full items-center justify-center gap-2 rounded-[10px] px-3 text-[13px] font-semibold"
             >
-              <span className="flex items-center gap-1.5">
-                <Brain className="h-3.5 w-3.5 text-[#7C5CE0]" />
-                记忆本
-              </span>
-              <span className="text-[10px] text-[#8C7767]">{memories.length}</span>
-            </button>
-            <button
-              onClick={() => setShowRoutines(true)}
-              className="flex items-center justify-between rounded-2xl border border-[#E5D9C9] bg-white/90 px-2.5 py-2 text-[11px] font-medium text-[#4A3A2E] transition hover:bg-white"
-            >
-              <span className="flex items-center gap-1.5">
-                <CalendarClock className="h-3.5 w-3.5 text-[#35855E]" />
-                例行任务
-              </span>
-              <span className="text-[10px] text-[#8C7767]">
-                {routines.filter((r) => r.enabled).length}
-              </span>
+              <MessageSquarePlus className="h-4 w-4" />
+              新建协作群
             </button>
           </div>
-        </div>
 
-        {/* 任务群列表 */}
-        <div className="flex-1 overflow-y-auto px-2.5 py-1">
-          <div className="mb-1.5 px-2 text-[10px] font-semibold tracking-wider text-[#8C7767] uppercase">
-            协作房间 ({rooms.length})
-          </div>
-          {rooms.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[#DCCEBC] bg-white/50 px-3 py-6 text-center text-xs text-[#8C7767]">
-              客厅还空着呢
-              <br />
-              点上方按钮招呼大家聊聊吧
+          {/* 协作房间索引列表 */}
+          <div className="flex-1 overflow-y-auto px-2.5 py-1">
+            <div className="am-tabular mb-1 flex items-center justify-between px-2 text-[11px] font-medium text-am-muted">
+              <span>协作房间</span>
+              <span>{rooms.length}</span>
             </div>
-          ) : (
-            <div className="space-y-1.5">
-              {rooms.map((room) => {
-                const selected = room.id === activeRoomId;
-                const st = STATUS_META[room.status];
-                return (
-                  <div
-                    key={room.id}
-                    onClick={() => setActiveRoomId(room.id)}
-                    className={`group flex cursor-pointer items-start justify-between rounded-2xl px-3 py-2.5 transition ${
-                      selected
-                        ? 'bg-white text-[#2E221B] shadow-[0_2px_10px_rgba(120,85,50,0.08)] ring-1 ring-[#F0C8A8]'
-                        : 'text-[#5A483B] hover:bg-white/60'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-semibold">{room.title}</div>
-                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[#8C7767]">
-                        <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
-                        <span>{st.label}</span>
-                        {room.worktreeBranch && (
-                          <span className="rounded bg-[#E8F6EE] px-1 text-[9px] font-medium text-[#2F7A57]">
-                            WT
-                          </span>
-                        )}
-                        <span>·</span>
-                        <span>{room.memberIds.length} 位成员</span>
-                      </div>
-                    </div>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDeleteRoom(room.id);
-                      }}
-                      className="ml-1 rounded-lg p-1 text-[#9E8B7C] opacity-0 hover:bg-[#FFF0F0] hover:text-[#C94B4B] group-hover:opacity-100"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* 左下角：家中就位 CLI（选中任务群时可直接点选拉入 / 移出当前任务群！） */}
-        <div className="border-t border-[#E6DBCD] bg-[#EFE7DB]/70 p-3">
-          <div className="mb-2 flex items-center justify-between text-[10px] font-semibold tracking-wider text-[#8C7767] uppercase">
-            <span>{activeRoom ? '在家的小伙伴 · 点选进退群' : '在家的小伙伴'}</span>
-            <button
-              onClick={() => setShowRegistry(true)}
-              className="font-semibold text-[#C85A2B] hover:underline"
-            >
-              增删/隐藏
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {enabledAgents.map((a) => {
-              const inRoom = activeRoom ? activeMemberIdSet.has(a.id) : false;
-              const isBusy = memberBusyId === a.id;
-              if (!activeRoom) {
-                return (
-                  <span
-                    key={a.id}
-                    className="flex items-center gap-1.5 rounded-xl border border-[#E5D9C9] bg-white px-2 py-1 text-[11px] font-medium text-[#3A2B20] shadow-2xs"
-                    title={a.command}
-                  >
-                    <AgentAvatar agent={a} size="xs" />
-                    <span>{a.name}</span>
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        a.healthStatus === 'error'
-                          ? 'bg-[#D94F4F]'
-                          : a.healthStatus === 'ok'
-                            ? 'bg-[#35855E]'
-                            : a.detected
-                              ? 'bg-[#E59235]'
-                              : 'bg-[#B8A696]'
+            {rooms.length === 0 ? (
+              <div className="px-3 py-8 text-center text-xs leading-relaxed text-am-muted">
+                还没有协作房间
+                <br />
+                点击上方按钮召集成员开始讨论
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                {rooms.map((room) => {
+                  const selected = room.id === activeRoomId;
+                  const st = STATUS_META[room.status];
+                  return (
+                    <div
+                      key={room.id}
+                      className={`group relative flex min-h-11 items-center rounded-[9px] transition ${
+                        selected
+                          ? 'bg-am-selected text-am-ink before:absolute before:top-2 before:bottom-2 before:left-0 before:w-[2.5px] before:rounded-full before:bg-am-accent'
+                          : 'text-am-soft hover:bg-am-hover/70 hover:text-am-ink'
                       }`}
-                    />
-                  </span>
-                );
-              }
-              return (
-                <button
-                  key={a.id}
-                  type="button"
-                  disabled={Boolean(memberBusyId)}
-                  onClick={() => void handleToggleRoomMember(a.id)}
-                  title={
-                    inRoom
-                      ? `已在「${activeRoom.title}」群内 · 点击将 ${a.name} 移出当前任务群`
-                      : `尚未加入「${activeRoom.title}」 · 点击将 ${a.name} 拉入当前任务群`
-                  }
-                  className={`flex items-center gap-1.5 rounded-xl border px-2 py-1 text-[11px] font-medium transition disabled:opacity-60 ${
-                    inRoom
-                      ? 'border-[#E07A48]/75 bg-[#FFF6EE] text-[#2E221B] shadow-2xs hover:border-[#C94B4B]/60 hover:bg-[#FFF0F0]'
-                      : 'border-dashed border-[#D6C7B6] bg-white/70 text-[#7A6555] hover:border-[#3F8E68] hover:bg-[#F2FBF6] hover:text-[#266B4C]'
-                  }`}
-                >
-                  <AgentAvatar agent={a} size="xs" />
-                  <span>{a.name}</span>
-                  {isBusy ? (
-                    <Loader2 className="h-3 w-3 animate-spin text-[#C85A2B]" />
-                  ) : inRoom ? (
-                    <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#35855E]/15 text-[#2B7351]">
-                      <Check className="h-2.5 w-2.5" />
-                    </span>
-                  ) : (
-                    <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#EFE7DB] text-[#8C7767]">
-                      <Plus className="h-2.5 w-2.5" />
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                    >
+                      <button
+                        type="button"
+                        aria-current={selected ? 'page' : undefined}
+                        onClick={() => setActiveRoomId(room.id)}
+                        className="min-w-0 flex-1 px-3 py-2 text-left focus:outline-none"
+                      >
+                        <div
+                          className={`truncate text-[13px] leading-[18px] ${
+                            selected ? 'font-semibold text-am-ink' : 'font-medium'
+                          }`}
+                        >
+                          {room.title}
+                        </div>
+                        <div className="am-tabular mt-0.5 flex items-center gap-1.5 text-[11px] text-am-muted">
+                          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${st.dot}`} />
+                          <span>{st.label}</span>
+                          {room.worktreeBranch && (
+                            <span className="rounded bg-am-ok-soft px-1 text-[9.5px] font-medium text-am-ok">
+                              WT
+                            </span>
+                          )}
+                          <span>·</span>
+                          <span>{room.memberIds.length} 人</span>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteRoom(room.id)}
+                        title="删除此房间"
+                        className="mr-1.5 shrink-0 rounded-[7px] p-1.5 text-am-muted opacity-0 transition hover:bg-am-danger-soft hover:text-am-danger focus-visible:opacity-100 group-hover:opacity-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        </div>
-      </aside>
+
+          {/* 左栏底部：无框轻量工具行 + 就位成员点选条 */}
+          <div className="border-t border-am-border px-2.5 py-2.5">
+            <div className="mb-2 grid grid-cols-4 gap-0.5 rounded-[9px] bg-am-subtle p-0.5 text-[10.5px]">
+              <button
+                type="button"
+                onClick={() => setShowRegistry(true)}
+                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition hover:bg-am-surface hover:text-am-ink"
+                title="管理本机 CLI 成员"
+              >
+                <Settings2 className="h-3 w-3 text-am-accent" />
+                <span>成员 {enabledAgents.length}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSkills(true)}
+                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition hover:bg-am-surface hover:text-am-ink"
+                title="跨 CLI 共享技能库（查看、挂载或安装 Skills）"
+              >
+                <Wand2 className="h-3 w-3 text-am-accent" />
+                <span>技能 {skills.length}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMemories(true)}
+                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition hover:bg-am-surface hover:text-am-ink"
+                title="查看长期记忆本"
+              >
+                <Brain className="h-3 w-3 text-am-soft" />
+                <span>记忆 {memories.length}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRoutines(true)}
+                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition hover:bg-am-surface hover:text-am-ink"
+                title="定时例行任务"
+              >
+                <CalendarClock className="h-3 w-3 text-am-ok" />
+                <span>例行 {routines.filter((r) => r.enabled).length}</span>
+              </button>
+            </div>
+
+            <div className="px-1">
+              <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-medium text-am-muted">
+                <span>{activeRoom ? '在群成员 · 点击进退' : '本机就绪 CLI'}</span>
+                <button
+                  type="button"
+                  onClick={() => setShowUsageDashboard(true)}
+                  className="font-medium text-am-accent hover:underline"
+                >
+                  用量看板 ↗
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {enabledAgents.map((a) => {
+                  const inRoom = activeRoom ? activeMemberIdSet.has(a.id) : false;
+                  const isBusy = memberBusyId === a.id;
+                  if (!activeRoom) {
+                    return (
+                      <span
+                        key={a.id}
+                        className="inline-flex items-center gap-1.5 rounded-[8px] border border-am-border bg-am-surface px-2 py-1 text-[11px] font-medium text-am-ink"
+                        title={a.command}
+                      >
+                        <AgentAvatar agent={a} size="xs" />
+                        <span>{a.name}</span>
+                      </span>
+                    );
+                  }
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      disabled={Boolean(memberBusyId)}
+                      onClick={() => void handleToggleRoomMember(a.id)}
+                      title={
+                        inRoom
+                          ? `已在「${activeRoom.title}」群内 · 点击移出`
+                          : `点击拉入「${activeRoom.title}」`
+                      }
+                      className={`am-pressable inline-flex items-center gap-1.5 rounded-[8px] px-2 py-1 text-[11px] font-medium disabled:opacity-60 ${
+                        inRoom
+                          ? 'bg-am-surface text-am-ink shadow-2xs ring-1 ring-am-border-strong hover:ring-am-danger/45'
+                          : 'bg-am-subtle/80 text-am-muted hover:bg-am-surface hover:text-am-ok'
+                      }`}
+                    >
+                      <AgentAvatar agent={a} size="xs" />
+                      <span>{a.name}</span>
+                      {isBusy ? (
+                        <Loader2 className="h-2.5 w-2.5 animate-spin text-am-accent" />
+                      ) : inRoom ? (
+                        <Check className="h-2.5 w-2.5 text-am-ok" />
+                      ) : (
+                        <Plus className="h-2.5 w-2.5 text-am-muted" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </aside>
       )}
 
       {/* 左栏与右侧内容之间的自由拖拽分割条（双击恢复默认宽度） */}
@@ -1419,14 +1531,14 @@ export function App() {
           <div
             className={`mx-auto h-full w-0.5 transition ${
               resizingSide === 'left'
-                ? 'bg-[#E07A48]'
-                : 'bg-transparent group-hover:bg-[#E07A48]/65'
+                ? 'bg-am-accent'
+                : 'bg-transparent group-hover:bg-am-border-strong'
             }`}
           />
         </div>
       )}
 
-      {/* ==================== 中栏：阳光奶白群聊客厅（支持一键隐藏/弹出 + 全窗口拖放） ==================== */}
+      {/* ==================== 中栏：纯净白 / 石墨深色协作主画布（支持全窗口拖放） ==================== */}
       {showCenterPane && (
       <main
         onDragEnter={(e) => {
@@ -1445,16 +1557,16 @@ export function App() {
           if (chatDragDepthRef.current === 0) setChatDragging(false);
         }}
         onDrop={(e) => void handleChatDrop(e)}
-        className="relative flex min-w-0 flex-1 flex-col bg-[#FCF9F4]"
+        className="relative flex min-w-0 flex-1 flex-col bg-am-canvas"
       >
         {chatDragging && activeRoom && (
-          <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-3xl border-2 border-dashed border-[#E07A48] bg-[#FFF4EB]/92 backdrop-blur-xs shadow-xl">
-            <Upload className="h-11 w-11 text-[#D46535]" />
-            <div className="mt-3 text-base font-bold text-[#BF5322]">
-              松手即可拖入文件、照片、表格或整个文件夹
+          <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-am-accent bg-am-surface/95 shadow-lg">
+            <Upload className="h-10 w-10 text-am-accent" />
+            <div className="mt-3 text-sm font-semibold text-am-ink">
+              松手即可添加文件、照片、表格或整个文件夹
             </div>
-            <p className="mt-1 text-xs text-[#7A6555]">
-              Codex、Antigravity 等群成员将自动读取分析（照片支持直接看图）
+            <p className="mt-1 text-xs text-am-muted">
+              群内成员将按路径直接读取分析（图片支持原理解析）
             </p>
           </div>
         )}
@@ -1483,183 +1595,193 @@ export function App() {
         {!activeRoom ? (
           <>
             <header
-              className={`am-drag-region flex h-14 shrink-0 items-center justify-between border-b border-[#E6DBCD] bg-white/85 px-5 backdrop-blur-xs ${
+              className={`am-drag-region flex h-14 shrink-0 items-center justify-between border-b border-am-border bg-am-canvas px-5 ${
                 isMac && !showLeftPane ? 'pl-21' : ''
               }`}
             >
-              <div className="text-xs font-medium text-[#8C7767]">Agent Manager 工作台</div>
+              <div className="text-xs font-medium text-am-muted">工作台</div>
               {renderPaneToggles()}
             </header>
             {!bootstrapped ? (
-              <div className="flex-1 bg-[#FCF9F4]" />
+              <div className="flex-1 bg-am-canvas" />
             ) : (
-            <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6 text-center">
-              <img
-                src="/am-logo.png"
-                alt="Agent Manager Logo"
-                className="h-20 w-20 rounded-3xl border border-[#E6D8C7] bg-white object-cover shadow-[0_12px_32px_rgba(160,105,60,0.16)]"
-              />
-              <h1 className="mt-4 text-2xl font-bold tracking-tight text-[#2E221B]">
-                欢迎回到 Agent Manager 温暖客厅
-              </h1>
-              <p className="mt-2 max-w-lg text-sm leading-relaxed text-[#6E5B4D]">
-                把电脑里的好帮手们拉到同一张阳光圆桌旁：
-                <br />
-                说说你的想法 → 大家商量分工 → 你点头拍板 → 齐心把事儿做得漂漂亮亮。
-              </p>
-
-              {/* 暖白画册风双栏概览卡（近 16 周活跃微缩热力图 + 在家伙伴点将台） */}
-              <div className="mt-6 grid w-full max-w-3xl gap-4 text-left md:grid-cols-2">
-                <div className="flex flex-col justify-between rounded-3xl border border-[#EAE0D3] bg-white/95 p-4 shadow-[0_6px_22px_rgba(140,95,55,0.06)]">
-                  <div>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-[#2E221B]">活跃轨迹 · 近 16 周</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowUsageDashboard(true)}
-                        className="inline-flex items-center gap-1 font-semibold text-[#C85A2B] hover:underline"
-                      >
-                        <BarChart3 className="h-3 w-3" /> 用量看板
-                      </button>
-                    </div>
-                    <div className="mt-3 flex justify-between gap-1">
-                      {homeAlbumSummary.cols.map((col, cIdx) => (
-                        <div key={cIdx} className="flex flex-col gap-1">
-                          {col.map((cell) => {
-                            const ratio =
-                              homeAlbumSummary.maxTok > 0
-                                ? cell.tokens / homeAlbumSummary.maxTok
-                                : 0;
-                            const bg = cell.future
-                              ? 'bg-transparent'
-                              : cell.tokens === 0
-                                ? 'bg-[#EFE7DC]'
-                                : ratio < 0.25
-                                  ? 'bg-[#F8D5BA]'
-                                  : ratio < 0.6
-                                    ? 'bg-[#EB9B6A]'
-                                    : 'bg-[#D66A36]';
-                            return (
-                              <div
-                                key={cell.date}
-                                title={
-                                  cell.future
-                                    ? ''
-                                    : `${cell.date} · ${fmtShortTokens(cell.tokens)} Tokens`
-                                }
-                                className={`h-2.5 w-2.5 rounded-[2.5px] ${bg}`}
-                              />
-                            );
-                          })}
-                        </div>
-                      ))}
-                    </div>
+              <div className="am-studio-welcome flex flex-1 flex-col justify-center overflow-y-auto px-6 py-10">
+                <div className="mx-auto w-full max-w-[820px]">
+                  <div className="inline-flex items-center gap-2 rounded-full border border-am-border bg-am-surface px-3 py-1 text-[11px] font-medium text-am-soft shadow-2xs">
+                    <span className="h-1.5 w-1.5 rounded-full bg-am-ok" />
+                    100% 本机 CLI / ACP 驱动 · 零付费 API
                   </div>
 
-                  <div className="mt-3.5 border-t border-[#F2E9DC] pt-3">
-                    <div className="text-base font-bold text-[#2E221B]">
-                      相当于写下 {homeAlbumSummary.booksCount} 本书
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-[#7A6555]">
-                      累计 {fmtShortTokens(globalUsage.totalTokens)} Tokens · {globalUsage.totalCalls}{' '}
-                      轮调用 · 活跃 {homeAlbumSummary.activeDays} 天 · 主力 {homeAlbumSummary.topAgent}
-                    </div>
-                  </div>
-                </div>
+                  <h1 className="am-font-editorial mt-4 text-[32px] leading-[42px] font-semibold tracking-tight text-am-ink sm:text-[36px] sm:leading-[46px]">
+                    把电脑里的好帮手，请到同一张书桌旁。
+                  </h1>
+                  <p className="mt-3 max-w-[58ch] text-[15px] leading-relaxed text-am-soft">
+                    先让各位成员结合真实代码库讨论并收敛一份协作方案，由你点头拍板后再分工推进；之后在同一房间直接说话或{' '}
+                    <code className="rounded border border-am-border bg-am-subtle px-1.5 py-0.5 font-mono text-[13px] text-am-ink">
+                      @成员
+                    </code>{' '}
+                    即可连续交付。
+                  </p>
 
-                <div className="flex flex-col justify-between rounded-3xl border border-[#EAE0D3] bg-white/95 p-4 shadow-[0_6px_22px_rgba(140,95,55,0.06)]">
-                  <div>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-[#2E221B]">在家就位的小伙伴</span>
-                      <span className="rounded-full bg-[#EAF8F1] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#266B4C]">
-                        {enabledAgents.length} READY
-                      </span>
-                    </div>
-                    <div className="mt-3 max-h-32 space-y-2 overflow-y-auto pr-1">
-                      {enabledAgents.length === 0 ? (
-                        <div className="py-4 text-center text-xs text-[#8C7767]">
-                          尚未启用 CLI 成员，点击下方按钮一键扫描本机工具
-                        </div>
-                      ) : (
-                        enabledAgents.map((a) => (
-                          <div
-                            key={a.id}
-                            className="flex items-center justify-between rounded-xl border border-[#F0E6D8] bg-[#FCF9F4] px-2.5 py-1.5"
-                          >
-                            <div className="flex min-w-0 items-center gap-2">
-                              <AgentAvatar agent={a} size="xs" />
-                              <span className="truncate text-xs font-semibold text-[#2E221B]">
-                                {a.name}
-                              </span>
-                            </div>
-                            <span className="shrink-0 text-[10px] text-[#8C7767]">
-                              {a.capabilities.strengths[0] ?? a.protocol.toUpperCase()}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="mt-3.5 flex items-center justify-between border-t border-[#F2E9DC] pt-3 text-[11px] text-[#7A6555]">
-                    <span>100% 本机驱动 · 零付费 API</span>
+                  <div className="mt-6 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateRoom(true)}
+                      className="am-btn-primary flex h-10 items-center gap-2 rounded-[11px] px-5 text-[13.5px] font-semibold"
+                    >
+                      <MessageSquarePlus className="h-4 w-4" /> 开始一次协作
+                    </button>
                     <button
                       type="button"
                       onClick={() => setShowRegistry(true)}
-                      className="font-semibold text-[#C85A2B] hover:underline"
+                      className="am-pressable flex h-10 items-center gap-2 rounded-[11px] border border-am-border-strong bg-am-surface px-4 text-[13px] font-medium text-am-ink hover:bg-am-subtle"
                     >
-                      测连通 / 配新成员 →
+                      <Settings2 className="h-3.5 w-3.5 text-am-accent" /> 管理本机 CLI ({enabledAgents.length})
                     </button>
+                  </div>
+
+                  {/* 下方工作台台账区：左侧 16 周创作热力概览 · 右侧无框三列就绪伙伴清单 */}
+                  <div className="mt-9 grid gap-6 border-t border-am-border pt-7 md:grid-cols-[1.08fr_0.92fr]">
+                    <div className="am-paper-card flex flex-col justify-between rounded-2xl p-4">
+                      <div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-am-ink">近 16 周协作脉搏</span>
+                          <button
+                            type="button"
+                            onClick={() => setShowUsageDashboard(true)}
+                            className="inline-flex items-center gap-1 font-medium text-am-accent hover:underline"
+                          >
+                            <BarChart3 className="h-3 w-3" /> 用量洞察 ({isMac ? '⌘U' : 'Ctrl+U'})
+                          </button>
+                        </div>
+                        <div className="mt-3.5 flex justify-between gap-1">
+                          {homeAlbumSummary.cols.map((col, cIdx) => (
+                            <div key={cIdx} className="flex flex-col gap-1">
+                              {col.map((cell) => {
+                                const ratio =
+                                  homeAlbumSummary.maxTok > 0
+                                    ? cell.tokens / homeAlbumSummary.maxTok
+                                    : 0;
+                                const bg = cell.future
+                                  ? 'bg-transparent'
+                                  : cell.tokens === 0
+                                    ? 'bg-am-subtle'
+                                    : ratio < 0.25
+                                      ? 'bg-emerald-200 dark:bg-emerald-900/65'
+                                      : ratio < 0.6
+                                        ? 'bg-emerald-400 dark:bg-emerald-600/80'
+                                        : 'bg-emerald-600 dark:bg-emerald-400';
+                                return (
+                                  <div
+                                    key={cell.date}
+                                    title={
+                                      cell.future
+                                        ? ''
+                                        : `${cell.date} · ${fmtShortTokens(cell.tokens)} Tokens`
+                                    }
+                                    className={`h-2.5 w-2.5 rounded-[2.5px] ${bg}`}
+                                  />
+                                );
+                              })}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="am-tabular mt-4 flex items-baseline justify-between border-t border-am-border pt-3">
+                        <span className="text-[13px] font-semibold text-am-ink">
+                          累计约 {homeAlbumSummary.booksCount} 本书体量
+                        </span>
+                        <span className="text-[11px] text-am-muted">
+                          {fmtShortTokens(globalUsage.totalTokens)} tok · {globalUsage.totalCalls} 轮 · 活跃{' '}
+                          {homeAlbumSummary.activeDays} 天
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col justify-between py-1">
+                      <div>
+                        <div className="am-tabular flex items-center justify-between text-xs">
+                          <span className="font-semibold text-am-ink">书桌旁待命的成员</span>
+                          <span className="text-[11px] font-medium text-am-ok">
+                            {enabledAgents.length} 位在线
+                          </span>
+                        </div>
+                        <div className="mt-2.5 divide-y divide-am-border">
+                          {enabledAgents.length === 0 ? (
+                            <div className="py-5 text-xs text-am-muted">
+                              尚未启用 CLI 成员，点击上方「管理本机 CLI」一键扫描本机工具
+                            </div>
+                          ) : (
+                            enabledAgents.slice(0, 6).map((a) => (
+                              <div
+                                key={a.id}
+                                className="grid grid-cols-[24px_minmax(0,1fr)_auto] items-center gap-2.5 py-2"
+                              >
+                                <AgentAvatar agent={a} size="xs" />
+                                <div className="min-w-0">
+                                  <span className="truncate text-[13px] font-medium text-am-ink">
+                                    {a.name}
+                                  </span>
+                                  <span className="ml-2 text-[11px] text-am-muted">
+                                    {a.capabilities.strengths[0] ?? a.protocol.toUpperCase()}
+                                  </span>
+                                </div>
+                                <span className="inline-flex items-center gap-1 text-[11px] text-am-ok">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-am-ok" />
+                                  就绪
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="mt-3 flex items-center justify-between border-t border-am-border pt-2.5 text-[11.5px] text-am-muted">
+                        <span>共享记忆与 Codex / Antigravity / T3 互通</span>
+                        <button
+                          type="button"
+                          onClick={() => setShowRegistry(true)}
+                          className="font-medium text-am-accent hover:underline"
+                        >
+                          测连通 / 接入新工具 →
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
-
-              <div className="mt-6 flex flex-wrap justify-center gap-3">
-                <button
-                  onClick={() => setShowCreateRoom(true)}
-                  className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-6 py-2.5 text-sm font-semibold text-white shadow-md shadow-[#E07A48]/25 hover:opacity-95"
-                >
-                  <MessageSquarePlus className="h-4 w-4" /> 拉起新协作群
-                </button>
-                <button
-                  onClick={() => setShowRegistry(true)}
-                  className="flex items-center gap-2 rounded-2xl border border-[#DFD2C1] bg-white px-4 py-2.5 text-sm font-medium text-[#4A3A2E] hover:bg-[#F5EFE6]"
-                >
-                  <Settings2 className="h-4 w-4 text-[#D96B38]" /> 管理成员 ({enabledAgents.length})
-                </button>
-              </div>
-            </div>
             )}
           </>
         ) : (
           <>
-            {/* 顶部群 Header（固定 h-14 = 56px，确保左中右三栏顶部分割线一气呵成不断裂） */}
+            {/* 顶部群 Header（实体纯白/石墨背景免高斯模糊重绘，固定 h-14 = 56px 三栏严丝合缝） */}
             <header
-              className={`am-drag-region flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#E6DBCD] bg-white/85 px-5 backdrop-blur-xs ${
+              className={`am-drag-region flex h-14 shrink-0 items-center justify-between gap-3 border-b border-am-border bg-am-canvas px-5 ${
                 isMac && !showLeftPane ? 'pl-21' : ''
               }`}
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
-                  <h2 className="truncate text-sm font-bold leading-tight text-[#2E221B]">
+                  <h2 className="truncate text-[14px] font-semibold leading-tight text-am-ink">
                     {activeRoom.title}
                   </h2>
                   <span
-                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold leading-tight ${
+                    className={`shrink-0 rounded-[6px] px-2 py-0.5 text-[11px] font-medium leading-tight ${
                       STATUS_META[activeRoom.status].badge
                     }`}
                   >
                     {STATUS_META[activeRoom.status].label}
                   </span>
                   {activeRoom.worktreeBranch && (
-                    <span className="hidden shrink-0 items-center gap-1 rounded-full bg-[#EAF8F1] px-2 py-0.5 font-mono text-[10px] font-medium text-[#2F7A57] sm:flex">
+                    <span className="hidden shrink-0 items-center gap-1 rounded-[6px] bg-am-ok-soft px-2 py-0.5 font-mono text-[10.5px] font-medium text-am-ok sm:flex">
                       <GitBranch className="h-3 w-3" />
                       {activeRoom.worktreeBranch}
                     </span>
                   )}
                 </div>
                 {activeRoom.workspaceDir && activeRoom.workspaceDir !== '/' && (
-                  <div className="mt-0.5 flex items-center gap-1 text-[10px] leading-tight text-[#8C7767]">
+                  <div className="mt-0.5 flex items-center gap-1 text-[11px] leading-tight text-am-muted">
                     <FolderOpen className="h-2.5 w-2.5 shrink-0" />
                     <span className="truncate font-mono">
                       {activeRoom.worktreePath || activeRoom.workspaceDir}
@@ -1669,16 +1791,16 @@ export function App() {
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
-                <div className="hidden items-center gap-1 rounded-2xl border border-[#EAE0D3] bg-[#FAF5EC] px-2 py-1 text-[11px] xl:flex">
+                <div className="hidden items-center gap-0.5 rounded-[10px] bg-am-subtle p-0.5 text-[11px] xl:flex">
                   {PHASE_STEPS.map((p) => {
                     const active = p.key.includes(activeRoom.status);
                     return (
                       <span
                         key={p.label}
-                        className={`rounded-xl px-2.5 py-0.5 transition ${
+                        className={`rounded-[8px] px-2.5 py-0.5 transition ${
                           active
-                            ? 'bg-[#FFE8D6] font-semibold text-[#BF5322]'
-                            : 'text-[#9B8778]'
+                            ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
+                            : 'text-am-muted'
                         }`}
                       >
                         {p.label}
@@ -1689,8 +1811,9 @@ export function App() {
 
                 {(activeRoom.status === 'negotiating' || activeRoom.status === 'executing') && (
                   <button
+                    type="button"
                     onClick={() => void api.pauseRoom(activeRoom.id)}
-                    className="flex items-center gap-1 rounded-xl border border-[#F3C8A8] bg-[#FFF4EB] px-3 py-1.5 text-xs font-semibold text-[#C85A2B] hover:bg-[#FFE8D6]"
+                    className="am-pressable flex h-8 items-center gap-1 rounded-[9px] border border-am-warn/30 bg-am-warn-soft px-3 text-xs font-semibold text-am-warn"
                   >
                     <Pause className="h-3.5 w-3.5" /> 暂停
                   </button>
@@ -1698,8 +1821,9 @@ export function App() {
 
                 {activeRoom.status === 'paused' && (
                   <button
+                    type="button"
                     onClick={() => void api.resumeRoom(activeRoom.id)}
-                    className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#3F8E68] to-[#2F7A57] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-95"
+                    className="am-btn-sage flex h-8 items-center gap-1 rounded-[9px] px-3 text-xs font-semibold"
                   >
                     <Play className="h-3.5 w-3.5" /> 继续执行
                   </button>
@@ -1709,9 +1833,10 @@ export function App() {
                   activeRoom.status === 'paused' ||
                   activeRoom.status === 'completed') && (
                   <button
+                    type="button"
                     onClick={() => void api.negotiateRoom(activeRoom.id)}
                     title="平时直接在下方说话或 @成员 即可干活；仅在需要全员推翻重排分工方案时点击"
-                    className="flex items-center gap-1 rounded-xl border border-[#E2D6C7] bg-white px-2.5 py-1.5 text-xs font-medium text-[#6E5B4D] hover:bg-[#F5EFE6] hover:text-[#2E221B]"
+                    className="am-pressable flex h-8 items-center gap-1 rounded-[9px] border border-am-border-strong bg-am-surface px-2.5 text-xs font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
                   >
                     <RefreshCw className="h-3 w-3" />
                     <span>{activeRoom.plan ? '重排分工' : '商量分工'}</span>
@@ -1722,7 +1847,7 @@ export function App() {
               </div>
             </header>
 
-            {/* 群聊消息流（智能贴底 + 上翻时浮现 Prism 风格回到底部圆钮） */}
+            {/* 群聊消息流（智能贴底 + 上翻时浮现回到底部圆钮） */}
             <div className="relative flex min-h-0 flex-1 flex-col">
               <div
                 ref={chatScrollRef}
@@ -1786,19 +1911,18 @@ export function App() {
                     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
                   }}
                   title="回到最新消息底部"
-                  className="absolute bottom-3 left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-[#E2D4C3] bg-white/95 text-[#6E5B4D] shadow-md backdrop-blur-xs transition hover:border-[#E07A48] hover:text-[#C85A2B]"
+                  className="absolute bottom-3 left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-am-border-strong bg-am-popover text-am-soft shadow-am-card transition hover:text-am-ink"
                 >
                   <ArrowDown className="h-4 w-4" />
                 </button>
               )}
             </div>
 
-            {/* 全局实时工作实况条 */}
+            {/* 全局实时工作实况条（安静克制，去除背景流光重绘，采用等宽秒表） */}
             {(roomActivities.length > 0 ||
               activeRoom.status === 'negotiating' ||
               activeRoom.status === 'executing') && (
-              <div className="border-t border-[#F0D6BE] bg-gradient-to-r from-[#FFF7EF] via-[#FCF9F4] to-[#F3FBF6]">
-                <div className="am-shimmer-bar h-0.5 w-full" />
+              <div className="border-t border-am-border bg-am-sidebar">
                 <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-5 py-1.5 text-xs">
                   <div className="min-w-0 flex-1 space-y-1">
                     {roomActivities.length > 0 ? (
@@ -1806,24 +1930,24 @@ export function App() {
                         const actAgent = agentById.get(act.agentId);
                         return (
                           <div key={act.key} className="flex min-w-0 items-center gap-2">
-                            <Activity className="h-3.5 w-3.5 shrink-0 animate-pulse text-[#E07A48]" />
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-am-ok" />
                             <AgentAvatar agent={actAgent} nameFallback={act.agentName} size="xs" />
-                            <span className="shrink-0 font-bold text-[#2E221B]">{act.agentName}</span>
-                            <span className="shrink-0 rounded-md bg-[#FFEAD8] px-1.5 py-0.5 text-[10px] font-semibold text-[#BF5322]">
+                            <span className="shrink-0 font-semibold text-am-ink">{act.agentName}</span>
+                            <span className="shrink-0 rounded-[5px] bg-am-subtle px-1.5 py-0.5 text-[10px] font-medium text-am-soft">
                               {act.stageLabel}
                             </span>
-                            <span className="truncate font-mono text-[11px] text-[#6E5B4D]">
+                            <span className="truncate font-mono text-[11px] text-am-soft">
                               {act.detail}
                             </span>
-                            <span className="ml-auto shrink-0 rounded-full bg-white/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#35855E] ring-1 ring-[#D9EADF]">
+                            <span className="am-tabular ml-auto shrink-0 font-mono text-[11px] font-medium text-am-ok">
                               {formatElapsed(act.startedAt, nowMs)}
                             </span>
                           </div>
                         );
                       })
                     ) : (
-                      <div className="flex items-center gap-2 text-[#6E5B4D]">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E07A48]" />
+                      <div className="flex items-center gap-2 text-am-soft">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-am-accent" />
                         <span>
                           {activeRoom.status === 'negotiating'
                             ? '正在调度群成员汇总协商结论…'
@@ -1836,7 +1960,7 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => void api.pauseRoom(activeRoom.id)}
-                      className="shrink-0 rounded-xl border border-[#F0C8A8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#C85A2B] hover:bg-[#FFF0E3]"
+                      className="am-pressable shrink-0 rounded-[8px] border border-am-warn/30 bg-am-surface px-2.5 py-1 text-[11px] font-semibold text-am-warn hover:bg-am-warn-soft"
                     >
                       暂停
                     </button>
@@ -1845,22 +1969,22 @@ export function App() {
               </div>
             )}
 
-            {/* 底部 Prism 风格悬浮思考流光输入舱 + 内嵌四维实时遥测条 */}
-            <div className="px-4 pt-2 pb-3.5">
+            {/* 底部悬浮输入舱（与对话主阅读列严格对齐） */}
+            <div className="px-5 pt-2 pb-4">
               <div className="mx-auto max-w-4xl">
-                {/* 悬浮顶栏：@成员一键呼叫与拉人进退群 */}
-                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 px-1 text-[11px] text-[#7A6555]">
+                {/* 轻量 @成员快捷点名行 */}
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 px-0.5 text-[11px] text-am-muted">
                   <div className="flex flex-wrap items-center gap-1">
                     {activeMembers.map((m) => (
                       <div
                         key={m.id}
-                        className="group inline-flex items-center overflow-hidden rounded-full border border-[#E6DBCD] bg-white/90 transition hover:border-[#E07A48] hover:bg-[#FFF0E3]"
+                        className="group inline-flex items-center rounded-[8px] bg-am-subtle transition hover:bg-am-hover"
                       >
                         <button
                           type="button"
                           onClick={() => insertMention(m.slug)}
                           title={`点击插入 @${m.slug}`}
-                          className="flex items-center gap-1 px-2 py-0.5 font-mono text-[11px] text-[#4A3A2E] group-hover:text-[#C85A2B]"
+                          className="flex items-center gap-1 px-2 py-0.5 font-mono text-[11px] text-am-soft group-hover:text-am-ink"
                         >
                           <AgentAvatar agent={m} size="xs" />@{m.slug}
                         </button>
@@ -1870,7 +1994,7 @@ export function App() {
                             disabled={Boolean(memberBusyId)}
                             onClick={() => void handleToggleRoomMember(m.id)}
                             title={`将 ${m.name} 移出当前任务群`}
-                            className="border-l border-[#EAE0D3] px-1.5 py-0.5 text-[#A28F80] transition hover:bg-[#FFE6E6] hover:text-[#C94B4B] disabled:opacity-40"
+                            className="rounded-r-[8px] px-1.5 py-0.5 text-am-muted transition hover:bg-am-danger-soft hover:text-am-danger disabled:opacity-40"
                           >
                             <X className="h-2.5 w-2.5" />
                           </button>
@@ -1880,16 +2004,16 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setShowMemberBar((v) => !v)}
-                      className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                      className={`am-pressable flex items-center gap-1 rounded-[8px] px-2 py-0.5 text-[11px] font-medium ${
                         showMemberBar
-                          ? 'border-[#E07A48] bg-[#FFF0E3] text-[#C85A2B]'
-                          : 'border-dashed border-[#D6C5B2] bg-white/80 text-[#6E5B4D] hover:border-[#E07A48] hover:bg-[#FFF6EE] hover:text-[#C85A2B]'
+                          ? 'bg-am-accent-soft text-am-accent'
+                          : 'text-am-muted hover:bg-am-subtle hover:text-am-ink'
                       }`}
-                      title="拉新小伙伴加入当前任务群，或让成员退群"
+                      title="拉新小伙伴加入当前任务群，或调整在座成员"
                     >
                       <UserPlus className="h-3 w-3" />
                       {availableToJoinAgents.length > 0
-                        ? `拉人/退群 (+${availableToJoinAgents.length})`
+                        ? `拉人 (+${availableToJoinAgents.length})`
                         : '进退群'}
                     </button>
                   </div>
@@ -1897,10 +2021,10 @@ export function App() {
 
                 {/* 展开态抽屉：群成员进退管理条 */}
                 {showMemberBar && (
-                  <div className="mb-2 rounded-2xl border border-[#F0C8A8] bg-[#FFF8F2] px-3 py-2.5 text-xs">
+                  <div className="am-paper-card mb-2 rounded-xl px-3 py-2.5 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-[#5A483B]">本群成员进退：</span>
+                        <span className="font-medium text-am-soft">本群成员：</span>
                         {enabledAgents.map((a) => {
                           const inRoom = activeMemberIdSet.has(a.id);
                           const isBusy = memberBusyId === a.id;
@@ -1910,21 +2034,21 @@ export function App() {
                               type="button"
                               disabled={Boolean(memberBusyId)}
                               onClick={() => void handleToggleRoomMember(a.id)}
-                              className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
+                              className={`am-pressable flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-[11px] font-medium disabled:opacity-50 ${
                                 inRoom
-                                  ? 'border-[#E07A48] bg-white text-[#2E221B] shadow-2xs hover:border-[#C94B4B] hover:bg-[#FFF2F2]'
-                                  : 'border-dashed border-[#CEBFAE] bg-white/70 text-[#7A6555] hover:border-[#3F8E68] hover:bg-[#EAF8F1] hover:text-[#266B4C]'
+                                  ? 'border-am-border-strong bg-am-subtle text-am-ink hover:border-am-danger/45 hover:bg-am-danger-soft'
+                                  : 'border-dashed border-am-border-strong bg-transparent text-am-muted hover:border-am-ok hover:bg-am-ok-soft hover:text-am-ok'
                               }`}
                               title={inRoom ? `点击将 ${a.name} 移出本群` : `点击将 ${a.name} 拉入本群`}
                             >
                               <AgentAvatar agent={a} size="xs" />
                               <span>{a.name}</span>
                               {isBusy ? (
-                                <Loader2 className="h-3 w-3 animate-spin text-[#C85A2B]" />
+                                <Loader2 className="h-3 w-3 animate-spin text-am-accent" />
                               ) : inRoom ? (
-                                <span className="text-[10px] font-semibold text-[#35855E]">在群 · 退出</span>
+                                <span className="text-[10px] font-semibold text-am-ok">在席</span>
                               ) : (
-                                <span className="text-[10px] font-semibold text-[#C85A2B]">+ 拉入</span>
+                                <span className="text-[10px] font-semibold text-am-accent">+ 邀请</span>
                               )}
                             </button>
                           );
@@ -1941,15 +2065,15 @@ export function App() {
                                 '群成员名单已调整，请按最新在群成员重新商量角色与分工流程。',
                               );
                             }}
-                            className="flex items-center gap-1 rounded-xl bg-[#E07A48] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-95"
+                            className="am-btn-primary flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[11px] font-semibold"
                           >
-                            <RefreshCw className="h-3 w-3" /> 按新成员重议分工
+                            <RefreshCw className="h-3 w-3" /> 按新阵容重议
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => setShowMemberBar(false)}
-                          className="rounded-lg p-1 text-[#8C7767] hover:bg-[#F2E7DA]"
+                          className="rounded-[7px] p-1 text-am-muted hover:bg-am-subtle hover:text-am-ink"
                           title="收起"
                         >
                           <X className="h-3.5 w-3.5" />
@@ -1961,8 +2085,8 @@ export function App() {
 
                 {/* 零拷贝本机路径引用输入框 */}
                 {showPathBar && (
-                  <div className="mb-2 flex flex-wrap items-center gap-2 rounded-2xl border border-[#BCE2CE] bg-[#F2FBF6] px-3 py-2">
-                    <Link2 className="h-3.5 w-3.5 shrink-0 text-[#2F7A57]" />
+                  <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-am-ok/25 bg-am-ok-soft px-3 py-2">
+                    <Link2 className="h-3.5 w-3.5 shrink-0 text-am-ok" />
                     <input
                       value={pathInput}
                       onChange={(e) => setPathInput(e.target.value)}
@@ -1973,13 +2097,13 @@ export function App() {
                         }
                       }}
                       placeholder="粘贴本机路径（文件/照片/表格/文件夹），如 ~/Desktop/报表.xlsx，回车即引用"
-                      className="min-w-0 flex-1 bg-transparent font-mono text-xs text-[#2E221B] placeholder-[#7C9A8C] focus:outline-none"
+                      className="min-w-0 flex-1 bg-transparent font-mono text-xs text-am-ink placeholder-am-muted focus:outline-none"
                     />
                     <button
                       type="button"
                       disabled={attachBusy || !pathInput.trim()}
                       onClick={() => void handleChatReferencePath()}
-                      className="shrink-0 whitespace-nowrap rounded-xl bg-[#3F8E68] px-3 py-1 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-40"
+                      className="am-btn-sage shrink-0 whitespace-nowrap rounded-[8px] px-3 py-1 text-[11px] font-semibold disabled:opacity-40"
                     >
                       添加引用
                     </button>
@@ -1987,24 +2111,24 @@ export function App() {
                 )}
 
                 {attachError && (
-                  <div className="mb-2 rounded-xl border border-[#F3C2C2] bg-[#FFF2F2] px-3 py-1.5 text-xs text-[#B83B3B]">
+                  <div className="mb-2 rounded-xl border border-am-danger/25 bg-am-danger-soft px-3 py-1.5 text-xs text-am-danger">
                     {attachError}
                   </div>
                 )}
 
                 {attachBusy && (
-                  <div className="mb-2 flex items-center gap-1.5 text-xs text-[#C85A2B]">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs text-am-accent">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在处理拖入的文件 / 路径…
                   </div>
                 )}
 
-                {/* 温润原木客厅风输入舱（统一圆角与色盘，零冷色违和感） */}
+                {/* 一体式悬浮输入舱 */}
                 <div
                   className={`am-prism-composer-wrap ${
                     hasLiveWork ? 'am-prism-composer-active' : ''
                   }`}
                 >
-                  <div className="rounded-[19px] bg-white px-3.5 pt-2.5 pb-2">
+                  <div className="rounded-[15px] px-3.5 pt-2.5 pb-2">
                     {pendingAttachments.length > 0 && (
                       <div className="mb-1.5">
                         <AttachmentList
@@ -2035,88 +2159,99 @@ export function App() {
                           ? `直接输入后续指令或 @成员 去干活（无需重复商量分工；Enter 换行，${isMac ? '⌘+Enter' : 'Ctrl+Enter'} 发送）…`
                           : `在群里说话（Enter 换行，${isMac ? '⌘+Enter' : 'Ctrl+Enter'} 发送；可拖放文件/照片/表格/文件夹或 @成员）…`
                       }
-                      className="w-full resize-none bg-transparent px-1 py-1 text-sm text-[#2E221B] placeholder-[#A59283] focus:outline-none"
+                      className="w-full resize-none bg-transparent px-0.5 py-1 text-[14px] leading-relaxed text-am-ink placeholder-am-muted focus:outline-none"
                     />
 
-                    {/* 输入舱内嵌底栏：左侧附件与推理档位 · 右侧温润四维指标条 + 发送按钮 */}
-                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[#F3ECE2] pt-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                    {/* 输入舱底栏：左侧无框附件工具 + 状态胶囊 · 右侧等宽遥测 + 实体发送钮 */}
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-am-border pt-2">
+                      <div className="flex flex-wrap items-center gap-1">
                         <button
                           type="button"
                           onClick={() => filePickerRef.current?.click()}
-                          className="flex h-7 items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2.5 text-[11px] font-medium text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3] hover:text-[#C85A2B]"
-                          title="选择文件、照片或 Excel/CSV 表格（也支持拖放或 Cmd+V 粘贴截图）"
+                          className="am-pressable flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
+                          title="选择文件、照片或 Excel/CSV 表格（支持拖放或 Cmd+V 粘贴截图）"
                         >
-                          <Paperclip className="h-3 w-3 text-[#D96B38]" />
-                          <span className="hidden sm:inline">文件/照片</span>
+                          <Paperclip className="h-3.5 w-3.5 text-am-muted" />
+                          <span className="hidden sm:inline">文件</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => void handlePickNativeFolderRef()}
-                          className="flex h-7 items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2.5 text-[11px] font-medium text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3] hover:text-[#C85A2B]"
+                          className="am-pressable flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
                           title="拖入或选择整个文件夹"
                         >
-                          <FolderPlus className="h-3 w-3 text-[#C97612]" />
+                          <FolderPlus className="h-3.5 w-3.5 text-am-muted" />
                           <span className="hidden sm:inline">文件夹</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setShowPathBar((v) => !v)}
-                          className={`flex h-7 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-medium transition ${
+                          className={`am-pressable flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium ${
                             showPathBar
-                              ? 'border-[#35855E] bg-[#EAF8F1] text-[#266B4C]'
-                              : 'border-[#E6DBCD] bg-[#FAF6F0] text-[#4A3A2E] hover:border-[#35855E] hover:bg-[#EAF8F1]'
+                              ? 'bg-am-ok-soft text-am-ok'
+                              : 'text-am-soft hover:bg-am-subtle hover:text-am-ink'
                           }`}
                           title="零拷贝引用本机绝对路径"
                         >
-                          <Link2 className="h-3 w-3 text-[#35855E]" />
+                          <Link2 className="h-3.5 w-3.5" />
                           <span className="hidden sm:inline">路径</span>
                         </button>
 
-                        {/* 推理强度切换钮（自适应 / 标准 / 高 / 极高） */}
+                        <span className="mx-0.5 h-3.5 w-px bg-am-border-strong" />
+
+                        {/* 推理强度切换 */}
                         <button
                           type="button"
                           onClick={() => void handleCycleEffort()}
                           title="点击切换本任务群执行阶段的推理深度档位"
-                          className="flex h-7 items-center gap-1 rounded-xl border border-[#E6DBCD] bg-[#FAF6F0] px-2.5 text-[11px] font-medium text-[#4A3A2E] transition hover:border-[#E07A48] hover:bg-[#FFF0E3] hover:text-[#C85A2B]"
+                          className="am-pressable flex h-7 items-center gap-1 rounded-[8px] bg-am-subtle px-2.5 text-[11.5px] font-medium text-am-soft hover:bg-am-hover hover:text-am-ink"
                         >
-                          <Sparkles className="h-3 w-3 text-[#D96B38]" />
+                          <Sparkles className="h-3 w-3 text-am-accent" />
                           <span>
                             {activeRoom.executionEffort === 'xhigh'
-                              ? '推理: 极高'
+                              ? '推理 · 极高'
                               : activeRoom.executionEffort === 'high'
-                                ? '推理: 高'
+                                ? '推理 · 高'
                                 : activeRoom.executionEffort === 'medium'
-                                  ? '推理: 标准'
-                                  : '推理: 自适应'}
+                                  ? '推理 · 标准'
+                                  : '推理 · 自适应'}
                           </span>
                         </button>
 
-                        {/* 记忆互通 / 不同步记忆一键切换钮 */}
+                        {/* 记忆互通 / 不同步记忆切换 */}
                         <button
                           type="button"
                           onClick={() => void handleToggleMemorySync()}
                           title={
                             activeRoom.syncMemory !== false
-                              ? '当前已开启共享记忆互通：自动读写项目 docs/memory/STATE.md 与 Codex / Antigravity / T3 Code 互通（点击切换为不同步）'
-                              : '当前为不同步记忆（无痕模式）：不读写长期记忆，并禁止成员改动 docs/memory/STATE.md（点击恢复同步）'
+                              ? '已开启共享记忆互通：自动读写项目 docs/memory/STATE.md 与 Codex / Antigravity / T3 Code 互通（点击切换为不同步）'
+                              : '不同步记忆（无痕模式）：不读写长期记忆，并禁止成员改动 docs/memory/STATE.md（点击恢复同步）'
                           }
-                          className={`flex h-7 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-medium transition ${
+                          className={`am-pressable flex h-7 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-medium ${
                             activeRoom.syncMemory !== false
-                              ? 'border-[#CBE6D6] bg-[#EFFAF4] text-[#266B4C] hover:border-[#35855E]'
-                              : 'border-[#E6DBCD] bg-[#F5EFE6] text-[#8C7767] hover:border-[#C85A2B] hover:text-[#4A3A2E]'
+                              ? 'bg-am-ok-soft text-am-ok hover:opacity-90'
+                              : 'bg-am-subtle text-am-muted hover:bg-am-hover hover:text-am-ink'
                           }`}
                         >
                           <Brain className="h-3 w-3" />
                           <span>
-                            {activeRoom.syncMemory !== false ? '记忆: 同步' : '记忆: 不同步'}
+                            {activeRoom.syncMemory !== false ? '记忆 · 同步' : '记忆 · 不同步'}
                           </span>
                         </button>
 
-                        {/* 当单独 @某成员时，允许为本条消息临时切换该成员模型（发完自动恢复本群设置） */}
+                        {/* 房间常驻技能挂载 / 单条 $skill 快捷插入 */}
+                        <SkillPickerPopover
+                          skills={skills}
+                          selectedIds={activeRoom.skillIds ?? []}
+                          onToggleRoomSkill={(sid) => void handleToggleRoomSkill(sid)}
+                          onInsertInlineSkill={insertSkillMention}
+                          onOpenManageModal={() => setShowSkills(true)}
+                        />
+
+                        {/* 单条消息 @成员 临时模型覆盖 */}
                         {singleMentionedMember && (
-                          <div className="flex items-center gap-1">
-                            <span className="text-[10px] text-[#8C7767]">
+                          <div className="flex items-center gap-1 pl-1">
+                            <span className="font-mono text-[11px] text-am-muted">
                               @{singleMentionedMember.slug}:
                             </span>
                             <ModelPicker
@@ -2138,61 +2273,57 @@ export function App() {
                       </div>
 
                       <div className="flex items-center gap-2">
-                        {/* 温暖大地色系四图标状态条（速率 · 缓存 · 本群Token · 5h活跃），悬停看详情 & 点击开看板 */}
-                        <div className="group relative hidden items-center lg:flex">
+                        {/* 宽屏显示完整等宽指标，窄屏自动收敛为单枚看板入口按钮 */}
+                        <div className="group relative flex items-center">
                           <button
                             type="button"
                             onClick={() => setShowUsageDashboard(true)}
-                            className="flex h-7 items-center gap-2.5 rounded-xl border border-[#EAE0D3] bg-[#FAF6F0] px-2.5 font-mono text-[11px] font-medium text-[#5A483B] transition hover:border-[#E07A48] hover:bg-[#FFF6EE]"
+                            title="打开用量洞察看板 (⌘U)"
+                            className="am-tabular flex h-7 items-center gap-2 rounded-[8px] px-2 text-[11px] font-medium text-am-muted transition hover:bg-am-subtle hover:text-am-ink"
                           >
-                            <span className="inline-flex items-center gap-1">
-                              <Zap className="h-3 w-3 text-[#D96B38]" />
+                            <span className="hidden items-center gap-1 xl:inline-flex">
+                              <Zap className="h-3 w-3 text-am-accent" />
                               {telemetryMetrics.tps}/s
                             </span>
-                            <span className="inline-flex items-center gap-1">
-                              <Database className="h-3 w-3 text-[#35855E]" />
+                            <span className="hidden items-center gap-1 xl:inline-flex">
+                              <Database className="h-3 w-3 text-am-ok" />
                               {telemetryMetrics.cachePct}%
                             </span>
                             <span className="inline-flex items-center gap-1">
-                              <Gauge className="h-3 w-3 text-[#8C6D53]" />
+                              <Gauge className="h-3 w-3 text-am-muted" />
                               {telemetryMetrics.roomTok}
-                            </span>
-                            <span className="inline-flex items-center gap-1">
-                              <Clock className="h-3 w-3 text-[#C47A2B]" />
-                              {telemetryMetrics.recent5hTok}
                             </span>
                           </button>
 
-                          {/* 悬停遥测详情浮卡 */}
-                          <div className="pointer-events-none invisible absolute right-0 bottom-full z-30 mb-2 w-60 rounded-2xl border border-[#E5D7C6] bg-white p-3 text-left text-[11px] opacity-0 shadow-lg transition-opacity duration-150 group-hover:visible group-hover:opacity-100">
-                            <div className="mb-1.5 flex items-center justify-between font-bold text-[#2E221B]">
+                          <div className="pointer-events-none invisible absolute right-0 bottom-full z-30 mb-2 w-56 rounded-2xl border border-am-border-strong bg-am-popover p-3 text-left text-[11px] opacity-0 shadow-am-popover transition-opacity duration-150 group-hover:visible group-hover:opacity-100">
+                            <div className="mb-1.5 flex items-center justify-between font-semibold text-am-ink">
                               <span>实时用量速览</span>
-                              <span className="text-[10px] font-normal text-[#C85A2B]">
-                                看板 ({isMac ? '⌘U' : 'Ctrl+U'}) ↗
+                              <span className="text-[10px] font-normal text-am-accent">
+                                {isMac ? '⌘U' : 'Ctrl+U'} ↗
                               </span>
                             </div>
-                            <div className="space-y-1 text-[#5A483B]">
+                            <div className="am-tabular space-y-1 text-am-soft">
                               <div className="flex justify-between">
                                 <span>吞吐均速</span>
-                                <span className="font-mono font-semibold text-[#D96B38]">
+                                <span className="font-mono font-medium text-am-accent">
                                   {telemetryMetrics.tps} tok/s
                                 </span>
                               </div>
                               <div className="flex justify-between">
                                 <span>缓存命中率</span>
-                                <span className="font-mono font-semibold text-[#2B7351]">
+                                <span className="font-mono font-medium text-am-ok">
                                   {telemetryMetrics.cachePct}%
                                 </span>
                               </div>
                               <div className="flex justify-between">
-                                <span>当前任务群</span>
-                                <span className="font-mono font-semibold text-[#2E221B]">
+                                <span>当前房间</span>
+                                <span className="font-mono font-medium text-am-ink">
                                   {telemetryMetrics.roomTok} ({roomUsage.totalCalls}轮)
                                 </span>
                               </div>
                               <div className="flex justify-between">
-                                <span>本机近 5h 活跃</span>
-                                <span className="font-mono font-semibold text-[#B86A14]">
+                                <span>近 5h 活跃</span>
+                                <span className="font-mono font-medium text-am-warn">
                                   {telemetryMetrics.recent5hTok} ({telemetryMetrics.recent5hCalls}轮)
                                 </span>
                               </div>
@@ -2202,27 +2333,29 @@ export function App() {
 
                         {activeRoom.status === 'pending_approval' && (
                           <button
+                            type="button"
                             onClick={() => void handleSend(true)}
                             disabled={
                               sending || (!inputText.trim() && pendingAttachments.length === 0)
                             }
-                            className="rounded-xl border border-[#F2C98A] bg-[#FEF5E2] px-3 py-1.5 text-xs font-semibold text-[#B86A14] hover:bg-[#FDEBC7] disabled:opacity-40"
+                            className="am-pressable h-9 rounded-[10px] border border-am-accent/30 bg-am-accent-soft px-3 text-xs font-semibold text-am-accent hover:opacity-90 disabled:opacity-40"
                           >
                             按意见重议
                           </button>
                         )}
 
                         <button
+                          type="button"
                           onClick={() => void handleSend(false)}
                           disabled={
                             sending || (!inputText.trim() && pendingAttachments.length === 0)
                           }
                           title={`发送消息（${isMac ? '⌘+Enter' : 'Ctrl+Enter'}）`}
-                          className="flex h-8 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E07A48] to-[#D16434] px-3.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-95 disabled:opacity-35"
+                          className="am-btn-primary flex h-9 items-center gap-1.5 rounded-[10px] px-3.5 text-[12.5px] font-semibold disabled:opacity-35"
                         >
                           <ArrowUp className="h-3.5 w-3.5" />
-                          <span>{sending ? '发送中…' : '发送'}</span>
-                          <span className="rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
+                          <span>{sending ? '发送中' : '发送'}</span>
+                          <span className="rounded bg-white/15 px-1 py-0.5 font-mono text-[10px] dark:bg-black/10">
                             {isMac ? '⌘↩' : '⌃↩'}
                           </span>
                         </button>
@@ -2248,137 +2381,220 @@ export function App() {
           <div
             className={`mx-auto h-full w-0.5 transition ${
               resizingSide === 'right'
-                ? 'bg-[#E07A48]'
-                : 'bg-transparent group-hover:bg-[#E07A48]/65'
+                ? 'bg-am-accent'
+                : 'bg-transparent group-hover:bg-am-border-strong'
             }`}
           />
         </div>
       )}
 
-      {/* ==================== 右栏：温暖信息侧板（支持一键隐藏/弹出与自由拖拽宽度） ==================== */}
+      {/* ==================== 右栏：协作工作台（置顶串联步骤轴 + 文件目录式产物） ==================== */}
       {showRightPane && (
       <aside
         style={showCenterPane ? { width: `${rightWidth}px` } : undefined}
-        className={`flex flex-col border-l border-[#E6DBCD] bg-[#F4EDE2] ${
+        className={`flex flex-col border-l border-am-border bg-am-sidebar ${
           showCenterPane ? 'shrink-0' : 'min-w-0 flex-1'
         }`}
       >
         <div
-          className={`am-drag-region flex h-14 shrink-0 items-center gap-1.5 border-b border-[#E6DBCD] px-2.5 text-[11px] ${
+          className={`am-drag-region flex h-14 shrink-0 items-center gap-1.5 border-b border-am-border px-2.5 text-[11.5px] ${
             isMac && !showLeftPane && !showCenterPane ? 'pl-21' : ''
           }`}
         >
-          <div className="grid min-w-0 flex-1 grid-cols-4 gap-1">
-          <button
-            onClick={() => setRightTab('workflow')}
-            className={`flex items-center justify-center gap-1 rounded-xl py-1.5 font-medium transition ${
-              rightTab === 'workflow'
-                ? 'bg-white text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
-                : 'text-[#7A6555] hover:bg-white/60'
-            }`}
-          >
-            <Layers className="h-3 w-3" /> 流程
-          </button>
-          <button
-            onClick={() => setRightTab('artifacts')}
-            className={`flex items-center justify-center gap-1 rounded-xl py-1.5 font-medium transition ${
-              rightTab === 'artifacts'
-                ? 'bg-white text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
-                : 'text-[#7A6555] hover:bg-white/60'
-            }`}
-          >
-            <FileText className="h-3 w-3" /> 产物({artifacts.length})
-          </button>
-          <button
-            onClick={() => setRightTab('git')}
-            className={`flex items-center justify-center gap-1 rounded-xl py-1.5 font-medium transition ${
-              rightTab === 'git'
-                ? 'bg-white text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
-                : 'text-[#7A6555] hover:bg-white/60'
-            }`}
-          >
-            <GitBranch className="h-3 w-3" /> Git
-          </button>
-          <button
-            onClick={() => setRightTab('usage')}
-            className={`flex items-center justify-center gap-1 rounded-xl py-1.5 font-medium transition ${
-              rightTab === 'usage'
-                ? 'bg-white text-[#C85A2B] shadow-2xs ring-1 ring-[#F0C8A8]'
-                : 'text-[#7A6555] hover:bg-white/60'
-            }`}
-          >
-            <BarChart3 className="h-3 w-3" /> 用量
-          </button>
+          {/* 凹槽分段切换器（消除四个等重独立按钮的杂乱感） */}
+          <div className="grid min-w-0 flex-1 grid-cols-4 gap-0.5 rounded-[10px] bg-am-subtle p-0.5">
+            <button
+              type="button"
+              onClick={() => setRightTab('workflow')}
+              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition ${
+                rightTab === 'workflow'
+                  ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
+                  : 'font-medium text-am-muted hover:text-am-ink'
+              }`}
+            >
+              <Layers className="h-3 w-3" /> 流程
+            </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('artifacts')}
+              className={`am-tabular flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition ${
+                rightTab === 'artifacts'
+                  ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
+                  : 'font-medium text-am-muted hover:text-am-ink'
+              }`}
+            >
+              <FileText className="h-3 w-3" /> 产物({artifacts.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('git')}
+              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition ${
+                rightTab === 'git'
+                  ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
+                  : 'font-medium text-am-muted hover:text-am-ink'
+              }`}
+            >
+              <GitBranch className="h-3 w-3" /> Git
+            </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('usage')}
+              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition ${
+                rightTab === 'usage'
+                  ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
+                  : 'font-medium text-am-muted hover:text-am-ink'
+              }`}
+            >
+              <BarChart3 className="h-3 w-3" /> 用量
+            </button>
           </div>
           {!showCenterPane && renderPaneToggles()}
         </div>
 
         <div className="flex-1 overflow-y-auto p-3.5">
           {!activeRoom && rightTab !== 'usage' ? (
-            <div className="py-12 text-center text-xs text-[#8C7767]">选择或拉起一个任务群查看协作进度</div>
+            <div className="py-12 text-center text-xs text-am-muted">选择或新建一个房间查看协作进度</div>
           ) : rightTab === 'workflow' && activeRoom ? (
             <div className="space-y-5">
+              {/* 1. 置顶展示协作步骤纵轴（无需跨过成员卡片即可第一眼掌握当前推进状态） */}
               <div>
-                <div className="mb-2 flex items-center justify-between text-[11px] font-semibold tracking-wider text-[#8C7767] uppercase">
+                <div className="am-tabular mb-2.5 flex items-center justify-between text-[11px] font-medium text-am-muted">
+                  <span>协作推进步骤</span>
+                  {activeRoom.plan && (
+                    <span>
+                      {activeRoom.plan.steps.filter((s) => s.status === 'done').length}/
+                      {activeRoom.plan.steps.length} 已完成
+                    </span>
+                  )}
+                </div>
+                {!activeRoom.plan ? (
+                  <div className="rounded-xl border border-dashed border-am-border-strong px-3 py-5 text-center text-xs text-am-muted">
+                    成员商量好分工方案后，这里会实时展示步骤推进轴
+                  </div>
+                ) : (
+                  <div className="am-paper-card rounded-2xl p-3.5">
+                    <div className="relative space-y-3 before:absolute before:top-2.5 before:bottom-2.5 before:left-[9px] before:w-px before:bg-am-border-strong">
+                      {activeRoom.plan.steps.map((s) => {
+                        const assignee = agentById.get(s.assigneeAgentId);
+                        const isRun = s.status === 'running';
+                        const isDone = s.status === 'done';
+                        const isFail = s.status === 'failed';
+                        return (
+                          <div key={s.id} className="relative pl-6 text-xs">
+                            <span
+                              className={`am-tabular absolute top-0.5 left-0 flex h-[19px] w-[19px] items-center justify-center rounded-full text-[10px] font-semibold ${
+                                isRun
+                                  ? 'bg-emerald-600 text-white ring-3 ring-emerald-500/20'
+                                  : isDone
+                                    ? 'bg-am-ok-soft text-am-ok'
+                                    : isFail
+                                      ? 'bg-am-danger-soft text-am-danger'
+                                      : 'border border-am-border-strong bg-am-surface text-am-muted'
+                              }`}
+                            >
+                              {isDone ? '✓' : isFail ? '!' : s.order}
+                            </span>
+
+                            <div className="flex items-start justify-between gap-2">
+                              <span
+                                className={`leading-snug ${
+                                  isRun
+                                    ? 'font-semibold text-am-ink'
+                                    : isDone
+                                      ? 'font-medium text-am-ink'
+                                      : 'text-am-soft'
+                                }`}
+                              >
+                                {s.title}
+                              </span>
+                              {isRun && (
+                                <span className="am-tabular inline-flex shrink-0 items-center gap-1 font-mono text-[10.5px] font-semibold text-am-ok">
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  {formatElapsed(s.startedAt, nowMs)}
+                                </span>
+                              )}
+                              {isFail && (
+                                <span className="shrink-0 rounded bg-am-danger-soft px-1.5 py-0.5 text-[10px] font-semibold text-am-danger">
+                                  失败
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-am-muted">
+                              <span>{assignee?.name ?? '未知'}</span>
+                              {s.reviewerAgentId && (
+                                <span>→ 审 {agentById.get(s.reviewerAgentId)?.name}</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. 在座成员台账（无 overflow-hidden 裁切，Portal 模型选择器丝滑展开） */}
+              <div>
+                <div className="am-tabular mb-2 flex items-center justify-between text-[11px] font-medium text-am-muted">
                   <span className="flex items-center gap-1.5">
-                    <Users className="h-3.5 w-3.5" /> 入座成员 ({activeMembers.length}/{enabledAgents.length})
+                    <Users className="h-3.5 w-3.5" /> 在座成员 ({activeMembers.length})
                   </span>
                   <button
                     type="button"
                     onClick={() => setShowMemberBar((v) => !v)}
-                    className="flex items-center gap-1 font-semibold text-[#C85A2B] hover:underline"
+                    className="flex items-center gap-1 font-medium text-am-accent hover:underline"
                   >
-                    <UserPlus className="h-3 w-3" /> 拉人/退群
+                    <UserPlus className="h-3 w-3" /> 调整阵容
                   </button>
                 </div>
-                <div className="space-y-2">
+
+                <div className="am-paper-card divide-y divide-am-border rounded-2xl px-3.5 py-1">
                   {activeMembers.map((m) => {
                     const role = activeRoom.plan?.roles.find((r) => r.agentId === m.id);
                     const memberAct = roomActivities.find((a) => a.agentId === m.id);
                     return (
-                      <div
-                        key={m.id}
-                        className={`group overflow-hidden rounded-2xl border p-3 text-xs shadow-2xs transition ${
-                          memberAct
-                            ? 'border-[#3F8E68]/65 bg-[#F4FCF7] ring-1 ring-[#BCE2CE]'
-                            : 'border-[#EAE0D3] bg-white'
-                        }`}
-                      >
+                      <div key={m.id} className="group py-2.5 text-xs">
                         <div className="flex items-center gap-2">
-                          <AgentAvatar agent={m} size="sm" />
-                          <span className="font-semibold text-[#2E221B]">{m.name}</span>
-                          {memberAct ? (
-                            <span className="ml-auto inline-flex items-center gap-1 rounded-lg bg-[#E4F7EC] px-2 py-0.5 text-[10px] font-semibold text-[#266B4C]">
-                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                              工作中 · {formatElapsed(memberAct.startedAt, nowMs)}
-                            </span>
-                          ) : (
-                            <span className="ml-auto rounded-lg bg-[#FFF0E3] px-2 py-0.5 text-[10px] font-semibold text-[#C85A2B]">
-                              {role ? role.roleTitle : '待商定角色'}
-                            </span>
-                          )}
+                          <AgentAvatar agent={m} size="sm" working={Boolean(memberAct)} />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate font-semibold text-am-ink">{m.name}</span>
+                              {memberAct ? (
+                                <span className="am-tabular ml-auto shrink-0 font-mono text-[10.5px] font-semibold text-am-ok">
+                                  运行 {formatElapsed(memberAct.startedAt, nowMs)}
+                                </span>
+                              ) : (
+                                <span className="ml-auto truncate text-[11px] font-medium text-am-accent">
+                                  {role ? role.roleTitle : '待定角色'}
+                                </span>
+                              )}
+                            </div>
+                          </div>
                           {activeMembers.length > 1 && (
                             <button
                               type="button"
                               disabled={Boolean(memberBusyId)}
                               onClick={() => void handleToggleRoomMember(m.id)}
                               title={`将 ${m.name} 移出当前任务群`}
-                              className="rounded-lg p-1 text-[#A28F80] opacity-0 transition hover:bg-[#FFF0F0] hover:text-[#C94B4B] group-hover:opacity-100 disabled:opacity-40"
+                              className="rounded-[6px] p-1 text-am-muted opacity-0 transition hover:bg-am-danger-soft hover:text-am-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
                             >
                               <UserMinus className="h-3.5 w-3.5" />
                             </button>
                           )}
                         </div>
-                        <p className="mt-1.5 text-[11px] leading-relaxed text-[#6E5B4D]">
+
+                        <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-am-soft">
                           {role ? role.responsibilities : m.capabilities.summary}
                         </p>
-                        <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[#F2E9DC] pt-1.5 text-[10px] text-[#8C7767]">
-                          <span className="shrink-0">本群模型:</span>
+
+                        <div className="mt-2 flex items-center justify-between gap-1.5 text-[10.5px] text-am-muted">
+                          <span className="shrink-0">本群模型</span>
                           <ModelPicker
                             agentId={m.id}
                             value={activeRoom.memberModelChoices?.[m.id]?.modelId}
                             inheritLabel={
-                              m.defaultModel ? `花名册 (${m.defaultModel})` : '跟随本机默认'
+                              m.defaultModel ? `花名册 (${m.defaultModel})` : '本机默认'
                             }
                             variant="compact"
                             align="right"
@@ -2387,149 +2603,92 @@ export function App() {
                             }
                           />
                         </div>
+
                         {memberAct && (
-                          <div className="mt-2 truncate rounded-lg bg-white/90 px-2 py-1 font-mono text-[10px] text-[#2F7A57] ring-1 ring-[#D4ECE0]">
+                          <div className="mt-1.5 truncate rounded-[7px] bg-am-ok-soft px-2 py-1 font-mono text-[10px] text-am-ok">
                             ▸ {memberAct.detail}
                           </div>
                         )}
                       </div>
                     );
                   })}
-
-                  {/* 未入座但在家待命的小伙伴，支持一键邀请入座 */}
-                  {availableToJoinAgents.length > 0 && (
-                    <div className="rounded-2xl border border-dashed border-[#DCCEBC] bg-white/60 p-2.5">
-                      <div className="mb-1.5 text-[10px] font-semibold text-[#8C7767]">
-                        客厅待命 · 点击拉入当前群：
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {availableToJoinAgents.map((a) => (
-                          <button
-                            key={a.id}
-                            type="button"
-                            disabled={Boolean(memberBusyId)}
-                            onClick={() => void handleToggleRoomMember(a.id)}
-                            className="flex items-center gap-1 rounded-xl border border-[#E5D9C9] bg-white px-2 py-1 text-[11px] font-medium text-[#4A3A2E] shadow-2xs transition hover:border-[#3F8E68] hover:bg-[#EAF8F1] hover:text-[#266B4C] disabled:opacity-50"
-                          >
-                            <AgentAvatar agent={a} size="xs" />
-                            <span>+ {a.name}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </div>
-              </div>
 
-              <div>
-                <div className="mb-2 text-[11px] font-semibold tracking-wider text-[#8C7767] uppercase">
-                  协作进度
-                </div>
-                {!activeRoom.plan ? (
-                  <div className="rounded-2xl border border-dashed border-[#DFD2C1] bg-white/70 p-4 text-center text-xs text-[#8C7767]">
-                    大家商量完分工后，这里会展示每一步的推进进度
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {activeRoom.plan.steps.map((s) => {
-                      const assignee = agentById.get(s.assigneeAgentId);
-                      return (
-                        <div
-                          key={s.id}
-                          className={`overflow-hidden rounded-2xl border p-3 text-xs ${
-                            s.status === 'running'
-                              ? 'border-[#9AD4B8] bg-[#EFFAF4]'
-                              : s.status === 'done'
-                                ? 'border-[#EAE0D3] bg-white'
-                                : 'border-[#EAE0D3]/80 bg-white/75'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-[#2E221B]">
-                              {s.order}. {s.title}
-                            </span>
-                            {s.status === 'running' && (
-                              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] font-semibold text-[#2B7351]">
-                                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#35855E]" />
-                                {formatElapsed(s.startedAt, nowMs)}
-                              </span>
-                            )}
-                            {s.status === 'done' && (
-                              <CheckCircle2 className="h-3.5 w-3.5 text-[#35855E]" />
-                            )}
-                            {s.status === 'failed' && (
-                              <span className="rounded-md bg-[#FFF0F0] px-1.5 py-0.5 text-[10px] font-semibold text-[#C94B4B]">
-                                失败
-                              </span>
-                            )}
-                            {s.status === 'pending' && (
-                              <span className="text-[10px] text-[#9E8B7C]">待开始</span>
-                            )}
-                          </div>
-                          <div className="mt-1.5 flex items-center justify-between text-[11px] text-[#6E5B4D]">
-                            <span>负责人：{assignee?.name ?? '未知'}</span>
-                            {s.reviewerAgentId && (
-                              <span className="font-medium text-[#6C5CE7]">
-                                审：{agentById.get(s.reviewerAgentId)?.name}
-                              </span>
-                            )}
-                          </div>
-                          {s.status === 'running' && <div className="am-shimmer-bar mt-2 h-1 w-full rounded-full" />}
-                        </div>
-                      );
-                    })}
+                {availableToJoinAgents.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 px-0.5">
+                    <span className="text-[10.5px] text-am-muted">待命可邀：</span>
+                    {availableToJoinAgents.map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        disabled={Boolean(memberBusyId)}
+                        onClick={() => void handleToggleRoomMember(a.id)}
+                        className="am-pressable inline-flex items-center gap-1 rounded-[8px] border border-am-border bg-am-surface px-2 py-1 text-[11px] font-medium text-am-soft shadow-2xs hover:text-am-ok disabled:opacity-50"
+                      >
+                        <AgentAvatar agent={a} size="xs" />
+                        <span>+ {a.name}</span>
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
             </div>
           ) : rightTab === 'artifacts' ? (
             selectedArtifact ? (
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <button
+                    type="button"
                     onClick={() => setSelectedArtifact(null)}
-                    className="text-xs font-medium text-[#C85A2B] hover:underline"
+                    className="text-xs font-medium text-am-accent hover:underline"
                   >
-                    ← 返回产物列表
+                    ← 返回文件清单
                   </button>
                   <button
+                    type="button"
                     onClick={() => void copyText(selectedArtifact.id, selectedArtifact.content)}
-                    className="flex items-center gap-1 rounded-xl border border-[#DFD2C1] bg-white px-2.5 py-1 text-[11px] text-[#4A3A2E] hover:bg-[#FAF5EC]"
+                    className="am-pressable flex items-center gap-1 rounded-[8px] border border-am-border-strong bg-am-surface px-2.5 py-1 text-[11px] text-am-ink"
                   >
                     <Copy className="h-3 w-3" />
                     {copiedId === selectedArtifact.id ? '已复制' : '复制全文'}
                   </button>
                 </div>
-                <div className="rounded-2xl border border-[#EAE0D3] bg-white p-3.5 shadow-xs">
-                  <div className="text-xs font-bold text-[#2E221B]">{selectedArtifact.title}</div>
-                  <div className="mt-0.5 text-[10px] text-[#8C7767]">
+                <div className="am-paper-card rounded-2xl p-4">
+                  <div className="text-[13px] font-semibold text-am-ink">{selectedArtifact.title}</div>
+                  <div className="mt-0.5 text-[11px] text-am-muted">
                     作者：{selectedArtifact.authorName}
                   </div>
-                  <div className="am-markdown mt-3 border-t border-[#EFE4D6] pt-3 text-xs">
+                  <div className="am-markdown mt-3 border-t border-am-border pt-3 text-xs">
                     <Markdown remarkPlugins={[remarkGfm]}>{selectedArtifact.content}</Markdown>
                   </div>
                 </div>
               </div>
             ) : artifacts.length === 0 ? (
-              <div className="py-12 text-center text-xs text-[#8C7767]">
-                分工方案与各步骤交付成果会自动收藏在这里
+              <div className="py-12 text-center text-xs text-am-muted">
+                分工方案与各步骤交付文档将归档在此处
               </div>
             ) : (
-              <div className="space-y-2">
+              <div className="am-paper-card divide-y divide-am-border overflow-hidden rounded-2xl">
                 {artifacts.map((a) => (
                   <button
                     key={a.id}
+                    type="button"
                     onClick={() => setSelectedArtifact(a)}
-                    className="w-full rounded-2xl border border-[#EAE0D3] bg-white p-3 text-left shadow-2xs transition hover:border-[#E07A48]"
+                    className="flex w-full items-start gap-2.5 px-3.5 py-3 text-left transition hover:bg-am-subtle"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="truncate text-xs font-semibold text-[#2E221B]">{a.title}</span>
-                      <span className="rounded-md bg-[#F4ECE0] px-1.5 py-0.5 text-[10px] font-medium uppercase text-[#7A6555]">
-                        {a.kind}
-                      </span>
+                    <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-am-accent" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[12.5px] font-semibold text-am-ink">
+                          {a.title}
+                        </span>
+                        <span className="shrink-0 rounded bg-am-subtle px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-am-muted">
+                          {a.kind}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-am-muted">{a.authorName}</div>
+                      <p className="mt-0.5 line-clamp-1 text-[11.5px] text-am-soft">{a.content}</p>
                     </div>
-                    <div className="mt-1 text-[11px] text-[#8C7767]">作者：{a.authorName}</div>
-                    <p className="mt-1 line-clamp-2 text-[11px] text-[#6E5B4D]">{a.content}</p>
                   </button>
                 ))}
               </div>
@@ -2538,58 +2697,60 @@ export function App() {
             <div className="space-y-3 text-xs">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <span className="font-semibold text-[#4A3A2E]">Git 审查</span>
+                  <span className="font-semibold text-am-ink">Git 审查</span>
                   {(activeDiffLineCounts.added > 0 || activeDiffLineCounts.removed > 0) && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-bold ring-1 ring-[#EAE0D3]">
-                      <span className="text-[#1F7A4C]">+{activeDiffLineCounts.added}</span>
-                      <span className="text-[#C23E3E]">-{activeDiffLineCounts.removed}</span>
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-am-border bg-am-surface px-2 py-0.5 font-mono text-[10px] font-bold">
+                      <span className="text-am-ok">+{activeDiffLineCounts.added}</span>
+                      <span className="text-am-danger">-{activeDiffLineCounts.removed}</span>
                     </span>
                   )}
                 </div>
                 <button
+                  type="button"
                   onClick={() => void refreshGit(activeRoom.id)}
                   disabled={gitLoading}
-                  className="flex items-center gap-1 rounded-xl border border-[#DFD2C1] bg-white px-2.5 py-1 text-[11px] text-[#4A3A2E] hover:bg-[#FAF5EC]"
+                  className="am-pressable flex items-center gap-1 rounded-xl border border-am-border-strong bg-am-surface px-2.5 py-1 text-[11px] text-am-soft hover:bg-am-subtle hover:text-am-ink"
                 >
                   <RefreshCw className={`h-3 w-3 ${gitLoading ? 'animate-spin' : ''}`} /> 刷新
                 </button>
               </div>
 
               {gitNotice && (
-                <div className="rounded-2xl border border-[#F0C8A8] bg-[#FFF4EB] px-3 py-2 text-[11px] text-[#BF5322]">
+                <div className="rounded-2xl border border-am-accent/25 bg-am-accent-soft px-3 py-2 text-[11px] text-am-accent">
                   {gitNotice}
                 </div>
               )}
 
               {!gitStatus || !gitStatus.isGitRepo ? (
-                <div className="rounded-2xl border border-dashed border-[#DFD2C1] bg-white/70 p-4 text-center text-[#8C7767]">
+                <div className="rounded-2xl border border-dashed border-am-border-strong bg-am-surface/60 p-4 text-center text-am-muted">
                   当前任务群未绑定 Git 代码仓库
                 </div>
               ) : (
                 <>
-                  <div className="space-y-1.5 rounded-2xl border border-[#EAE0D3] bg-white p-3 shadow-2xs">
+                  <div className="am-paper-card space-y-1.5 rounded-2xl p-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-[#8C7767]">当前分支</span>
-                      <span className="font-mono font-semibold text-[#2F7A57]">{gitStatus.branch}</span>
+                      <span className="text-am-muted">当前分支</span>
+                      <span className="font-mono font-semibold text-am-ok">{gitStatus.branch}</span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-[#8C7767]">隔离模式</span>
-                      <span className="text-[#3A2B20]">
+                      <span className="text-am-muted">隔离模式</span>
+                      <span className="text-am-ink">
                         {gitStatus.usingWorktree ? `独立 Worktree (基于 ${gitStatus.baseBranch})` : '直连原工作区'}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-[#8C7767]">变更 / 领先提交</span>
-                      <span className="font-mono text-[#3A2B20]">
+                      <span className="text-am-muted">变更 / 领先提交</span>
+                      <span className="font-mono text-am-ink">
                         {gitStatus.changedFiles.length} 个 / {gitStatus.aheadCommits} commits
                       </span>
                     </div>
 
                     {gitStatus.usingWorktree && (
                       <button
+                        type="button"
                         disabled={gitLoading}
                         onClick={() => void handleMergeWorktree()}
-                        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#3F8E68] to-[#2F7A57] px-3 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50"
+                        className="am-btn-sage mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
                       >
                         <GitMerge className="h-3.5 w-3.5" />
                         一键提交并合并回 {gitStatus.baseBranch}
@@ -2598,16 +2759,16 @@ export function App() {
                   </div>
 
                   {checkpoints.length > 0 && (
-                    <div className="rounded-2xl border border-[#EAE0D3] bg-white p-3 shadow-2xs">
+                    <div className="am-paper-card rounded-2xl p-3">
                       <div className="mb-2 flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-[#6E5B4D]">
+                        <span className="text-[11px] font-semibold text-am-soft">
                           步骤检查点 ({checkpoints.length}) · 单步 Diff 与时光回滚
                         </span>
                         {selectedCheckpointDiff && (
                           <button
                             type="button"
                             onClick={() => setSelectedCheckpointDiff(null)}
-                            className="text-[10px] font-medium text-[#C85A2B] hover:underline"
+                            className="text-[10px] font-medium text-am-accent hover:underline"
                           >
                             切回全区 Diff
                           </button>
@@ -2621,15 +2782,15 @@ export function App() {
                               key={cp.id}
                               className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-[11px] ${
                                 isSelected
-                                  ? 'border-[#E07A48] bg-[#FFF6EE]'
-                                  : 'border-[#EFE6D9] bg-[#FCF9F4]'
+                                  ? 'border-am-accent/40 bg-am-accent-soft'
+                                  : 'border-am-border bg-am-subtle/60'
                               }`}
                             >
                               <div className="min-w-0 flex-1">
-                                <div className="truncate font-semibold text-[#2E221B]">
+                                <div className="truncate font-semibold text-am-ink">
                                   {cp.label}
                                 </div>
-                                <div className="mt-0.5 text-[10px] text-[#8C7767]">
+                                <div className="mt-0.5 text-[10px] text-am-muted">
                                   改动 {cp.changedFilesCount} 个文件 ·{' '}
                                   {new Date(cp.createdAt).toLocaleTimeString('zh-CN', {
                                     hour: '2-digit',
@@ -2643,7 +2804,7 @@ export function App() {
                                   type="button"
                                   disabled={gitLoading}
                                   onClick={() => void handleViewCheckpointDiff(cp)}
-                                  className="rounded-lg border border-[#DFD2C1] bg-white px-2 py-1 text-[10px] font-medium text-[#4A3A2E] hover:bg-[#FAF5EC]"
+                                  className="rounded-lg border border-am-border-strong bg-am-surface px-2 py-1 text-[10px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
                                 >
                                   {isSelected ? '收起' : '单步Diff'}
                                 </button>
@@ -2652,7 +2813,7 @@ export function App() {
                                   disabled={gitLoading}
                                   onClick={() => void handleRollbackCheckpoint(cp)}
                                   title="回滚工作区到此检查点（自动保存回滚前备份）"
-                                  className="flex items-center gap-0.5 rounded-lg border border-[#F0C8A8] bg-[#FFF4EB] px-2 py-1 text-[10px] font-semibold text-[#C85A2B] hover:bg-[#FFE8D6]"
+                                  className="flex items-center gap-0.5 rounded-lg border border-am-accent/30 bg-am-accent-soft px-2 py-1 text-[10px] font-semibold text-am-accent hover:opacity-90"
                                 >
                                   <RotateCcw className="h-2.5 w-2.5" /> 回滚
                                 </button>
@@ -2665,13 +2826,13 @@ export function App() {
                   )}
 
                   {gitStatus.changedFiles.length > 0 && !selectedCheckpointDiff && (
-                    <div className="rounded-2xl border border-[#EAE0D3] bg-white p-3">
-                      <div className="mb-1.5 text-[11px] font-semibold text-[#6E5B4D]">变更文件列表</div>
+                    <div className="am-paper-card rounded-2xl p-3">
+                      <div className="mb-1.5 text-[11px] font-semibold text-am-soft">变更文件列表</div>
                       <div className="space-y-1 font-mono text-[11px]">
                         {gitStatus.changedFiles.map((f) => (
                           <div key={`${f.status}-${f.path}`} className="flex items-center gap-2 truncate">
-                            <span className="w-5 shrink-0 font-bold text-[#D9822B]">{f.status}</span>
-                            <span className="truncate text-[#3A2B20]">{f.path}</span>
+                            <span className="w-5 shrink-0 font-bold text-am-warn">{f.status}</span>
+                            <span className="truncate text-am-ink">{f.path}</span>
                           </div>
                         ))}
                       </div>
@@ -2679,13 +2840,13 @@ export function App() {
                   )}
 
                   {(selectedCheckpointDiff ? selectedCheckpointDiff.diffText : gitStatus.diffText) ? (
-                    <div className="rounded-2xl border border-[#EAE0D3] bg-white p-2.5">
-                      <div className="mb-1.5 text-[10px] font-semibold text-[#8C7767]">
+                    <div className="am-paper-card rounded-2xl p-2.5">
+                      <div className="mb-1.5 text-[10px] font-semibold text-am-muted">
                         {selectedCheckpointDiff
                           ? `单步 Diff · ${selectedCheckpointDiff.checkpoint.label}`
                           : '工作区汇总 Diff 预览'}
                       </div>
-                      <pre className="max-h-96 overflow-auto font-mono text-[10px] leading-relaxed">
+                      <pre className="max-h-96 overflow-auto rounded-lg bg-[var(--am-code-bg)] p-2 font-mono text-[10px] leading-relaxed">
                         {(selectedCheckpointDiff ? selectedCheckpointDiff.diffText : gitStatus.diffText)
                           .split('\n')
                           .map((line, i) => (
@@ -2693,12 +2854,12 @@ export function App() {
                             key={i}
                             className={
                               line.startsWith('+') && !line.startsWith('+++')
-                                ? 'bg-[#E9F9F0] text-[#1F6E48]'
+                                ? 'bg-am-ok-soft text-am-ok'
                                 : line.startsWith('-') && !line.startsWith('---')
-                                  ? 'bg-[#FFF0F0] text-[#B83B3B]'
+                                  ? 'bg-am-danger-soft text-am-danger'
                                   : line.startsWith('@@')
-                                    ? 'text-[#256699]'
-                                    : 'text-[#6E5B4D]'
+                                    ? 'text-sky-600 dark:text-sky-400'
+                                    : 'text-am-soft'
                             }
                           >
                             {line}
@@ -2707,7 +2868,7 @@ export function App() {
                       </pre>
                     </div>
                   ) : (
-                    <div className="rounded-2xl border border-dashed border-[#DFD2C1] bg-white/70 p-4 text-center text-[#8C7767]">
+                    <div className="rounded-2xl border border-dashed border-am-border-strong bg-am-surface/60 p-4 text-center text-am-muted">
                       工作区目前干净，尚无代码 Diff
                     </div>
                   )}
@@ -2719,15 +2880,15 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowUsageDashboard(true)}
-                className="flex w-full items-center justify-between rounded-2xl border border-[#E5D7C6] bg-gradient-to-r from-[#FFF6EE] to-white px-3.5 py-2.5 text-left text-xs shadow-2xs transition hover:border-[#E07A48]"
+                className="am-paper-card flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left text-xs transition hover:border-am-border-strong"
               >
                 <div>
-                  <div className="font-bold text-[#2E221B]">打开全屏用量洞察与活动看板</div>
-                  <div className="mt-0.5 text-[10px] text-[#8C7767]">
+                  <div className="font-bold text-am-ink">打开全屏用量洞察与活动看板</div>
+                  <div className="mt-0.5 text-[10px] text-am-muted">
                     53 周活跃热力图 · 速率趋势 · 缓存波动诊断
                   </div>
                 </div>
-                <span className="rounded-lg bg-[#FFE8D6] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#BF5322]">
+                <span className="rounded-lg bg-am-accent-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-am-accent">
                   {isMac ? '⌘U' : 'Ctrl+U'}
                 </span>
               </button>
@@ -2772,9 +2933,29 @@ export function App() {
         {showCreateRoom && (
           <CreateRoomModal
             agents={agents}
+            skills={skills}
             defaultWorkspaceDir={defaultWorkspaceDir}
+            onOpenSkillsModal={() => setShowSkills(true)}
             onClose={() => setShowCreateRoom(false)}
             onCreate={handleCreateRoom}
+          />
+        )}
+        {showSkills && (
+          <SkillsModal
+            skills={skills}
+            workspaceDir={activeRoom?.worktreePath || activeRoom?.workspaceDir || defaultWorkspaceDir}
+            activeRoomTitle={activeRoom?.title}
+            activeRoomSkillIds={activeRoom?.skillIds}
+            onToggleRoomSkill={
+              activeRoom ? (sid) => void handleToggleRoomSkill(sid) : undefined
+            }
+            onRefresh={(force) =>
+              refreshSkills(
+                force,
+                activeRoom?.worktreePath || activeRoom?.workspaceDir || defaultWorkspaceDir,
+              )
+            }
+            onClose={() => setShowSkills(false)}
           />
         )}
         {showMemories && (
