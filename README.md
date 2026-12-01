@@ -50,8 +50,8 @@
 
 前往本仓库右侧 **[Releases](https://github.com/hankun1989/agent-manager/releases)** 页面直接下载开箱即用安装包（均内置 Node 22 运行时，无需额外安装 Node.js）：
 
-- **macOS (Apple Silicon arm64)**：下载 `Agent-Manager-0.2.0-arm64.dmg`，双击挂载后将 `Agent Manager.app` 拖入「应用程序」即可（如首次打开提示未知开发者，右键 → 打开即可放行）。
-- **Windows 10/11 (x64 免安装绿色版)**：下载 `Agent-Manager-0.2.0-win-x64.zip`，完整解压到任意目录后双击 `Agent Manager.exe` 启动（如 SmartScreen 提醒，点「更多信息」→「仍要运行」）。
+- **macOS (Apple Silicon arm64)**：下载 `Agent-Manager-0.2.1-arm64.dmg`，双击挂载后将 `Agent Manager.app` 拖入「应用程序」即可（如首次打开提示未知开发者，右键 → 打开即可放行）。
+- **Windows 10/11 (x64 免安装绿色版)**：下载 `Agent-Manager-0.2.1-win-x64.zip`，完整解压到任意目录后双击 `Agent Manager.exe` 启动（如 SmartScreen 提醒，点「更多信息」→「仍要运行」）。
 
 ---
 
@@ -69,14 +69,14 @@ npm run dev
 # 3. 打包 macOS Apple Silicon 桌面应用（输出 Agent Manager.app 与 .dmg）
 npm run package:mac
 
-# 4. 打包 Windows x64 免安装绿色版（输出 Agent-Manager-0.2.0-win-x64.zip，支持在 macOS / Windows 上直接构建）
+# 4. 打包 Windows x64 免安装绿色版（输出 Agent-Manager-0.2.1-win-x64.zip，支持在 macOS / Windows 上直接构建）
 npm run package:win
 
 # 5. 运行全量类型检查与自动化回归测试
 npm run typecheck && npm test
 ```
 
-打包产物输出至：`apps/desktop/release/Agent-Manager-0.2.0-arm64.dmg` 与 `apps/desktop/release/Agent-Manager-0.2.0-win-x64.zip`。
+打包产物输出至：`apps/desktop/release/Agent-Manager-0.2.1-arm64.dmg` 与 `apps/desktop/release/Agent-Manager-0.2.1-win-x64.zip`。
 
 ---
 

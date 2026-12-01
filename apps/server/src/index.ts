@@ -308,7 +308,7 @@ export async function createServer(options?: {
   app.get('/api/health', async () => ({
     ok: true,
     name: 'Agent Manager (AM)',
-    version: '0.2.0',
+    version: '0.2.1',
     dataDir: db.dataDir,
     defaultWorkspaceDir:
       process.env.AM_DEFAULT_WORKSPACE !== undefined

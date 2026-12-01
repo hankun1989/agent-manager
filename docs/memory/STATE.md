@@ -1,7 +1,7 @@
 ---
-last_updated_at: 2026-12-01T23:49:00+08:00
+last_updated_at: 2026-12-01T23:55:00+08:00
 last_updated_by: T3 Code (Antigravity)
-last_synced_commit: c19f399
+last_synced_commit: 75119b0
 branch: main
 ---
 
@@ -31,8 +31,8 @@ branch: main
   - 默认与 T3 Code / Codex / Antigravity 互通唯一 `<gitRoot>/docs/memory/STATE.md`；关闭 `syncMemory: false` 时注入禁写指令并由 `withStateMdGuardWhenDisabled` 字节级无损保护 `STATE.md`。
 
 ## 最近变更摘要（滚动保留最新 5 条）
-- `5c50923`：`buildAugmentedEnv` 合并 loopback 至 `NO_PROXY`/`no_proxy` 根治系统 SOCKS 代理下 ACP `Internal error`，透出 `error.data.details` 并修复握手失败子进程泄漏
 - `0f97629`：全三栏容器查询窄宽自适应、圆点胶囊 `0fr↔1fr` 连续折叠形变与 ACP 缓存读分桶归一化
 - `e6de06e`：补齐 Windows 10/11 全链路跨平台适配与 `package-win.mjs` 免安装绿色版打包链路，生成多分辨率 `icon.ico` 与双端文档
 - `c19f399`：引入 `@container/composer` 重构输入舱为恒定单行底栏（发送按钮 `h-8` 永久锚定右下角不掉行），更新本地客户端与 GitHub Release `v0.2.0` 双端包
-- 本次提交（2026-12-01 · T3 Code Antigravity）：补齐 AM 协作核心短板——新增已有房间动态绑定/更换工作目录（含未合并 Worktree 保护与最近目录快捷芯片）、拍板卡缺目录前置预警、审查 Prompt 真实只读环境事实注入、步骤阻塞结构化归因（`missing_workspace` / `review_blocked`）+ 带记忆重试 + 一键「绑定目录并重跑 / 带反馈重试 / 人工放行 / 跳过」决策条、以及对话运行中与完结收尾追问自动排队接力执行（26/26 全量测试通过）。
+- `75119b0`：补齐 AM 协作核心短板——新增已有房间动态绑定/更换工作目录（含未合并 Worktree 保护与最近目录快捷芯片）、拍板卡缺目录前置预警、审查 Prompt 真实只读环境事实注入、步骤阻塞结构化归因 + 带记忆重试 + 一键人工决策条、以及对话运行中与完结收尾追问自动排队接力执行（26/26 测试通过）
+- 本次提交（2026-12-01 · T3 Code Antigravity）：发布 `v0.2.1`（更新版本号与双端文档，重打并更新本地 `/Applications/Agent Manager.app` 与 GitHub Release `v0.2.1` macOS/Windows 双端包）。
