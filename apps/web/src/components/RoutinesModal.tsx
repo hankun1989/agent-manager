@@ -26,6 +26,7 @@ export function RoutinesModal({
   const [objective, setObjective] = useState('');
   const [workspaceDir, setWorkspaceDir] = useState(defaultWorkspaceDir === '/' ? '' : defaultWorkspaceDir);
   const [useWorktree, setUseWorktree] = useState(false);
+  const [syncMemory, setSyncMemory] = useState(true);
   const [scheduleKind, setScheduleKind] = useState<'daily_time' | 'interval_minutes'>('daily_time');
   const [scheduleValue, setScheduleValue] = useState('09:00');
   const [approvalPolicy, setApprovalPolicy] = useState<'wait_approval' | 'auto_execute'>('wait_approval');
@@ -48,6 +49,7 @@ export function RoutinesModal({
         objective: objective.trim(),
         workspaceDir: workspaceDir.trim(),
         useWorktree,
+        syncMemory,
         memberIds,
         scheduleKind,
         scheduleValue,
@@ -188,6 +190,14 @@ export function RoutinesModal({
                   onChange={(e) => setUseWorktree(e.target.checked)}
                 />
                 独立 Worktree
+              </label>
+              <label className="ml-2 flex cursor-pointer items-center gap-1.5 text-[#5A483B]">
+                <input
+                  type="checkbox"
+                  checked={syncMemory}
+                  onChange={(e) => setSyncMemory(e.target.checked)}
+                />
+                同步共享记忆
               </label>
             </div>
 

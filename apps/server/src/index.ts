@@ -174,6 +174,7 @@ export async function createServer(options?: {
       baseBranch: worktreeInfo?.baseBranch,
       executionEffort: body.executionEffort,
       memberModelChoices: body.memberModelChoices,
+      syncMemory: body.syncMemory !== false,
       routineId: body.routineId,
       status: 'briefing',
       memberIds: body.memberIds,
@@ -240,6 +241,7 @@ export async function createServer(options?: {
         objective: routine.objective,
         workspaceDir: routine.workspaceDir,
         useWorktree: routine.useWorktree,
+        syncMemory: routine.syncMemory !== false,
         memberIds,
         routineId: routine.id,
         autoStartNegotiation: true,
@@ -568,6 +570,7 @@ export async function createServer(options?: {
         useWorktree: Boolean(body.useWorktree),
         executionEffort: body.executionEffort,
         memberModelChoices: body.memberModelChoices,
+        syncMemory: body.syncMemory !== false,
         memberIds: body.memberIds,
         facilitatorId: body.facilitatorId,
         autoStartNegotiation: body.autoStartNegotiation,
@@ -732,6 +735,19 @@ export async function createServer(options?: {
       return reply.code(400).send({ error: '请提供有效的 memberModelChoices 映射' });
     }
     const updated = db.updateRoomMemberModels(req.params.id, patch);
+    if (!updated) return reply.code(404).send({ error: '任务群不存在' });
+    hub.broadcast({ type: 'room:updated', room: updated });
+    return { ok: true, room: updated };
+  });
+
+  app.patch<{
+    Params: { id: string };
+    Body: { syncMemory: boolean };
+  }>('/api/rooms/:id/memory-sync', async (req, reply) => {
+    if (typeof req.body?.syncMemory !== 'boolean') {
+      return reply.code(400).send({ error: '请提供布尔类型的 syncMemory 参数' });
+    }
+    const updated = db.updateRoomMemorySync(req.params.id, req.body.syncMemory);
     if (!updated) return reply.code(404).send({ error: '任务群不存在' });
     hub.broadcast({ type: 'room:updated', room: updated });
     return { ok: true, room: updated };
@@ -919,6 +935,7 @@ export async function createServer(options?: {
       objective: body.objective.trim(),
       workspaceDir: body.workspaceDir ? expandHomePath(body.workspaceDir.trim()) : '',
       useWorktree: Boolean(body.useWorktree),
+      syncMemory: body.syncMemory !== false,
       memberIds: body.memberIds,
       scheduleKind: body.scheduleKind,
       scheduleValue: body.scheduleValue,
@@ -949,6 +966,7 @@ export async function createServer(options?: {
             ? expandHomePath(req.body.workspaceDir.trim())
             : existing.workspaceDir,
         useWorktree: req.body.useWorktree ?? existing.useWorktree,
+        syncMemory: req.body.syncMemory ?? existing.syncMemory,
         memberIds: req.body.memberIds ?? existing.memberIds,
         scheduleKind,
         scheduleValue,

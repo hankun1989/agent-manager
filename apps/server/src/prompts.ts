@@ -54,6 +54,23 @@ export function formatWorkspaceMemories(memories: MemoryEntry[]): string {
     .join('\n')}\n`;
 }
 
+/** 统一根据房间 syncMemory 开关组装共享记忆注入块（或注入显式“禁止改动 STATE.md”指令） */
+export function formatRoomMemoryPolicyBlock(
+  room: Room,
+  memories: MemoryEntry[] = [],
+  sharedStateMd?: string,
+): string {
+  if (room.syncMemory === false) {
+    return `\n【记忆同步开关：已关闭（用户指定本次不同步记忆）】\n本次任务处于“不同步记忆”模式：请绝对不要创建、修改或写入 \`docs/memory/STATE.md\` 或任何跨会话记忆文件（本条为当前任务用户的显式覆盖指令，优先级高于本机全局默认记忆同步规则）。\n`;
+  }
+  const sharedBlock = sharedStateMd?.trim()
+    ? `\n【项目共享记忆 docs/memory/STATE.md（与 Codex / Antigravity / T3 Code 实时互通）】\n${sharedStateMd
+        .trim()
+        .slice(0, 3600)}\n`
+    : '';
+  return `${sharedBlock}${formatWorkspaceMemories(memories)}`;
+}
+
 /** 格式化群成员能力清单，供群内协商分工参考 */
 export function formatMemberDirectory(members: AgentConfig[]): string {
   return members
@@ -74,6 +91,7 @@ export function buildNegotiationRound1Prompt(params: {
   priorProposals: Array<{ senderName: string; content: string }>;
   userFeedback?: string;
   memories?: MemoryEntry[];
+  sharedStateMd?: string;
   attachments?: AttachmentItem[];
   workspaceSnapshot?: string;
 }): string {
@@ -84,6 +102,7 @@ export function buildNegotiationRound1Prompt(params: {
     priorProposals,
     userFeedback,
     memories = [],
+    sharedStateMd,
     attachments = [],
     workspaceSnapshot,
   } = params;
@@ -101,7 +120,7 @@ export function buildNegotiationRound1Prompt(params: {
   const feedbackSection = userFeedback
     ? `\n【用户刚刚补充的调整意见（最高优先级）】\n${userFeedback}\n`
     : '';
-  const memorySection = formatWorkspaceMemories(memories);
+  const memorySection = formatRoomMemoryPolicyBlock(room, memories, sharedStateMd);
   const attachmentSection = formatAttachmentsBlock(attachments);
 
   return `你现在身处「Agent Manager (AM)」多智能体项目工作群中。
@@ -411,6 +430,7 @@ export function buildStepExecutionPrompt(params: {
   priorArtifacts: ArtifactItem[];
   recentUserNotes: ChatMessage[];
   memories?: MemoryEntry[];
+  sharedStateMd?: string;
   attachments?: AttachmentItem[];
   reworkFeedback?: { reviewerName: string; reviewContent: string; mustFix?: string[] };
 }): string {
@@ -423,6 +443,7 @@ export function buildStepExecutionPrompt(params: {
     priorArtifacts,
     recentUserNotes,
     memories = [],
+    sharedStateMd,
     attachments = [],
     reworkFeedback,
   } = params;
@@ -453,7 +474,7 @@ export function buildStepExecutionPrompt(params: {
           : ''
       }审查详情：\n${reworkFeedback.reviewContent.slice(0, 3000)}\n`
     : '';
-  const memorySection = formatWorkspaceMemories(memories);
+  const memorySection = formatRoomMemoryPolicyBlock(room, memories, sharedStateMd);
   const attachmentSection = formatAttachmentsBlock(attachments);
 
   return `你现在处于「Agent Manager (AM)」项目工作群的**正式执行阶段**。
@@ -538,6 +559,8 @@ export function buildMentionReplyPrompt(params: {
   recentArtifacts?: ArtifactItem[];
   userMessage: string;
   attachments?: AttachmentItem[];
+  memories?: MemoryEntry[];
+  sharedStateMd?: string;
 }): string {
   const {
     room,
@@ -548,6 +571,8 @@ export function buildMentionReplyPrompt(params: {
     recentArtifacts = [],
     userMessage,
     attachments = [],
+    memories = [],
+    sharedStateMd,
   } = params;
   const history = recentMessages
     .slice(-10)
@@ -560,6 +585,7 @@ export function buildMentionReplyPrompt(params: {
           .map((a) => `- ${a.title}（${a.authorName}）：${a.content.replace(/\s+/g, ' ').slice(0, 220)}`)
           .join('\n')}\n`
       : '';
+  const memorySection = formatRoomMemoryPolicyBlock(room, memories, sharedStateMd);
   const attachmentSection = formatAttachmentsBlock(attachments);
   const permGuide =
     accessMode === 'workspace_write'
@@ -572,7 +598,7 @@ export function buildMentionReplyPrompt(params: {
 任务目标：${room.title} — ${room.objective}
 工作目录：${room.worktreePath || room.workspaceDir || '无'}
 权限与行动准则：${permGuide}
-${artSnippet}${attachmentSection}
+${memorySection}${artSnippet}${attachmentSection}
 【最近群聊上下文】
 ${history}
 

@@ -32,6 +32,11 @@ import {
   normalizeOrFallbackPlan,
   parseReviewDecision,
 } from './prompts.js';
+import {
+  readSharedStateMd,
+  syncSharedStateMd,
+  withStateMdGuardWhenDisabled,
+} from './shared-memory.js';
 import { buildWorkspaceSnapshot, captureWorkspaceDiffForReview } from './worktree.js';
 
 function summarizeLiveDetail(rawText: string, fallback: string): string {
@@ -418,21 +423,26 @@ export class RoomOrchestrator {
     const sessionScopeKey = `${room.id}:${agent.id}:${effectiveCwd}:${accessMode}`;
 
     let res;
+    const syncEnabled = room.syncMemory !== false;
     try {
-      res = await runAgent({
-        agent,
-        prompt,
-        cwd: effectiveCwd,
-        accessMode,
-        phaseHint,
-        modelOverride: runtimeChoice.modelOverride,
-        effortOverride: runtimeChoice.effortOverride,
-        sessionScopeKey,
-        resumeSessionId,
-        attachments,
-        timeoutMs,
-        signal,
-        onPermissionRequest: async (permPrompt) => {
+      res = await withStateMdGuardWhenDisabled(
+        effectiveCwd,
+        syncEnabled,
+        () =>
+          runAgent({
+            agent,
+            prompt,
+            cwd: effectiveCwd,
+            accessMode,
+            phaseHint,
+            modelOverride: runtimeChoice.modelOverride,
+            effortOverride: runtimeChoice.effortOverride,
+            sessionScopeKey,
+            resumeSessionId,
+            attachments,
+            timeoutMs,
+            signal,
+            onPermissionRequest: async (permPrompt) => {
           const permId = `perm_${nanoid(8)}`;
           const nowIso = new Date().toISOString();
           const cardMsgId = `msg_${nanoid(10)}`;
@@ -542,7 +552,8 @@ export class RoomOrchestrator {
             });
           }
         },
-      });
+          }),
+      );
     } catch (err) {
       this.removeActivity(room.id, activityKey);
       if (msg && this.db.getRoom(room.id)) {
@@ -657,7 +668,13 @@ export class RoomOrchestrator {
   ) {
     let room = this.updateRoomStatus(initialRoom, { status: 'negotiating' });
     if (!room) return;
-    const workspaceMemories = this.db.listMemories(room.workspaceDir || '__global__');
+    const syncEnabled = room.syncMemory !== false;
+    const workspaceMemories = syncEnabled
+      ? this.db.listMemories(room.workspaceDir || '__global__')
+      : [];
+    const sharedState = syncEnabled
+      ? await readSharedStateMd(room.worktreePath || room.workspaceDir)
+      : null;
     const roomAttachments = this.collectRoomAttachments(room.id);
     const workspaceSnapshot = await buildWorkspaceSnapshot(room.worktreePath || room.workspaceDir);
 
@@ -669,7 +686,13 @@ export class RoomOrchestrator {
           : `任务已发布！正在召集 **${members.map((m) => m.name).join('、')}**（共 ${members.length} 位成员${
               workspaceSnapshot ? '，已注入真实项目结构速览' : ''
             }${
-              workspaceMemories.length > 0 ? `，附 ${Math.min(8, workspaceMemories.length)} 条工作区长期记忆` : ''
+              !syncEnabled
+                ? '，本次已设为不同步记忆'
+                : sharedState
+                  ? '，已互通共享记忆 STATE.md'
+                  : workspaceMemories.length > 0
+                    ? `，附 ${Math.min(8, workspaceMemories.length)} 条工作区长期记忆`
+                    : ''
             }${roomAttachments.length > 0 ? `，附 ${roomAttachments.length} 个参考文件/路径` : ''}）自荐并互评收敛分工方案（只读安全模式）…`,
       );
 
@@ -687,6 +710,7 @@ export class RoomOrchestrator {
               priorProposals: [],
               userFeedback,
               memories: workspaceMemories,
+              sharedStateMd: sharedState?.content,
               attachments: roomAttachments,
               workspaceSnapshot,
             });
@@ -1457,7 +1481,13 @@ export class RoomOrchestrator {
             .listMessages(room.id)
             .filter((m) => m.senderType === 'user')
             .slice(-5);
-          const workspaceMemories = this.db.listMemories(room.workspaceDir || '__global__');
+          const stepSyncEnabled = room.syncMemory !== false;
+          const workspaceMemories = stepSyncEnabled
+            ? this.db.listMemories(room.workspaceDir || '__global__')
+            : [];
+          const sharedState = stepSyncEnabled
+            ? await readSharedStateMd(room.worktreePath || room.workspaceDir)
+            : null;
           const roomAttachments = this.collectRoomAttachments(room.id);
 
           const execPrompt = buildStepExecutionPrompt({
@@ -1469,6 +1499,7 @@ export class RoomOrchestrator {
             priorArtifacts,
             recentUserNotes,
             memories: workspaceMemories,
+            sharedStateMd: sharedState?.content,
             attachments: roomAttachments,
             reworkFeedback,
           });
@@ -1716,31 +1747,49 @@ export class RoomOrchestrator {
       room = this.updateRoomStatus(room, { status: 'completed' });
       if (!room) return;
 
-      // 任务群完结后自动提炼一条跨任务长期记忆沉淀到工作区记忆库
-      const allArtifacts = this.db.listArtifacts(room.id).filter((a) => a.kind !== 'plan');
-      const summaryLines = allArtifacts
-        .slice(-3)
-        .map((a) => `- ${a.title}（${a.authorName}）：${a.content.replace(/\s+/g, ' ').slice(0, 140)}`)
-        .join('\n');
-      const nowIso = new Date().toISOString();
-      const autoMemory: MemoryEntry = {
-        id: `mem_${nanoid(8)}`,
-        workspaceDir: room.workspaceDir || '__global__',
-        category: 'lesson',
-        title: `任务复盘：${room.title}`,
-        content: `协作分工：${room.plan!.summary}\n${summaryLines || '任务已顺利完成。'}`,
-        source: 'auto_room',
-        sourceRoomId: room.id,
-        pinned: false,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      this.db.saveMemory(autoMemory);
-      this.hub.broadcast({ type: 'memory:updated', memory: autoMemory });
+      // 任务群完结后的记忆同步：默认与 Codex / Antigravity / T3 共享的 docs/memory/STATE.md 互通（严防重复存储）；若用户关闭同步则完全无痕跳过
+      let memoryNote = '（本群已设为「不同步记忆」，未写入共享记忆 `STATE.md` 或长期记忆本）';
+      if (room.syncMemory !== false) {
+        const allArtifacts = this.db.listArtifacts(room.id).filter((a) => a.kind !== 'plan');
+        const summaryLines = allArtifacts
+          .slice(-3)
+          .map((a) => `- ${a.title}（${a.authorName}）：${a.content.replace(/\s+/g, ' ').slice(0, 140)}`)
+          .join('\n');
+        const hasCodeChanges = this.db
+          .listCheckpoints(room.id)
+          .some((cp) => cp.changedFilesCount > 0);
+        const sharedRes = await syncSharedStateMd({
+          cwd: room.worktreePath || room.workspaceDir,
+          roomTitle: room.title,
+          summaryLine: room.plan!.summary,
+          hasCodeChanges,
+        }).catch(() => ({ synced: false }));
+
+        if (sharedRes.synced) {
+          memoryNote = '并已原地同步更新跨端唯一共享记忆 **`docs/memory/STATE.md`**（Codex / Antigravity / T3 Code 可直接读取）';
+        } else {
+          const nowIso = new Date().toISOString();
+          const autoMemory: MemoryEntry = {
+            id: `mem_${nanoid(8)}`,
+            workspaceDir: room.workspaceDir || '__global__',
+            category: 'lesson',
+            title: `任务复盘：${room.title}`,
+            content: `协作分工：${room.plan!.summary}\n${summaryLines || '任务已顺利完成。'}`,
+            source: 'auto_room',
+            sourceRoomId: room.id,
+            pinned: false,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          this.db.saveMemory(autoMemory);
+          this.hub.broadcast({ type: 'memory:updated', memory: autoMemory });
+          memoryNote = '并已自动写入一条**工作区长期记忆**供后续任务群复用';
+        }
+      }
 
       this.postSystemMessage(
         room,
-        `全部 ${steps.length} 个环节已完成！所有交付物已沉淀在右侧「产物」面板，并已自动写入一条**工作区长期记忆**供后续任务群复用。${
+        `全部 ${steps.length} 个环节已完成！所有交付物已沉淀在右侧「产物」面板，${memoryNote}。${
           room.worktreePath
             ? `（独立分支 \`${room.worktreeBranch}\` 的代码变更可在右侧「Git 变更」面板预览并一键合并回 \`${room.baseBranch}\`）`
             : ''
@@ -1940,6 +1989,14 @@ export class RoomOrchestrator {
               prevTreeSha = cps[cps.length - 1]?.treeSha;
             }
 
+            const followSyncEnabled = latestRoom.syncMemory !== false;
+            const followMemories = followSyncEnabled
+              ? this.db.listMemories(latestRoom.workspaceDir || '__global__')
+              : [];
+            const followSharedState = followSyncEnabled
+              ? await readSharedStateMd(latestRoom.worktreePath || latestRoom.workspaceDir)
+              : null;
+
             const prompt = buildMentionReplyPrompt({
               room: latestRoom,
               agent: target,
@@ -1949,6 +2006,8 @@ export class RoomOrchestrator {
               recentArtifacts,
               userMessage: cleanContent,
               attachments: mergedAttachments,
+              memories: followMemories,
+              sharedStateMd: followSharedState?.content,
             });
 
             // 单条消息模型/推理临时覆盖仅在明确对单个目标发送时生效
@@ -1971,14 +2030,23 @@ export class RoomOrchestrator {
               attachments: mergedAttachments,
             });
 
-            if (accessMode === 'workspace_write' && this.db.getRoom(latestRoom.id)) {
-              const cp = await captureRoomCheckpoint(latestRoom, {
+            const afterRoom = this.db.getRoom(latestRoom.id);
+            if (accessMode === 'workspace_write' && afterRoom) {
+              const cp = await captureRoomCheckpoint(afterRoom, {
                 label: `群聊指令执行 (@${target.slug})`,
                 parentTreeSha: prevTreeSha,
               }).catch(() => null);
-              if (cp && cp.changedFilesCount > 0 && this.db.getRoom(latestRoom.id)) {
+              if (cp && cp.changedFilesCount > 0 && this.db.getRoom(afterRoom.id)) {
                 this.db.saveCheckpoint(cp);
                 this.hub.broadcast({ type: 'checkpoint:created', checkpoint: cp });
+                if (afterRoom.syncMemory !== false) {
+                  await syncSharedStateMd({
+                    cwd: afterRoom.worktreePath || afterRoom.workspaceDir,
+                    roomTitle: afterRoom.title,
+                    summaryLine: `群聊跟进修改 (@${target.slug})：${cleanContent.slice(0, 90)}`,
+                    hasCodeChanges: true,
+                  }).catch(() => undefined);
+                }
               }
             }
           }

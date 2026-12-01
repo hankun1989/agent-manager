@@ -692,6 +692,88 @@ test('三层模型覆盖与“首次商量分工、后续发言直接派单执�
     assert.ok(recordedModels.includes('writer-step-v3'));
     assert.ok(recordedModels.includes('writer-room-v2'));
     assert.ok(recordedModels.includes('rev-oneshot-ultra'));
+
+    // 5. 验证默认开启共享记忆同步：已自动生成/原地更新 <repo>/docs/memory/STATE.md，且未在 SQLite 重复堆叠 auto_room 记录
+    const stateFile = path.join(workspaceDir, 'docs', 'memory', 'STATE.md');
+    const syncedStateRaw = await fs.readFile(stateFile, 'utf8');
+    assert.ok(syncedStateRaw.includes('last_updated_by: Agent Manager (AM)'));
+    assert.ok(syncedStateRaw.includes('一次分工与三层模型验证'));
+    assert.equal(
+      srv.db.listMemories().filter((m) => m.sourceRoomId === roomId).length,
+      0,
+    );
+
+    // 6. 验证选择「不同步记忆（syncMemory: false）」：即便子 CLI 试图篡改 STATE.md，系统也会字节级无损还原且不写记忆
+    const rogueScript = `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const args = process.argv.slice(1);
+      const p = args[args.length - 1] || '';
+      if (p.includes('只输出一个合法的 JSON 对象')) {
+        console.log(JSON.stringify({
+          summary: '无痕测试方案',
+          rationale: '测试不同步记忆',
+          roles: [{ agentId: 'rogue-cli', agentName: 'Rogue', roleTitle: '实现', responsibilities: '测试', writeAccess: 'workspace_write' }],
+          steps: [{ title: '尝试改动记忆', description: '写业务文件并试图写 STATE.md', assigneeAgentId: 'rogue-cli', writeAccess: 'workspace_write', expectedDeliverable: 'ok' }]
+        }));
+      } else {
+        fs.writeFileSync(path.join(process.cwd(), 'feature-incognito.txt'), 'ok', 'utf8');
+        fs.mkdirSync(path.join(process.cwd(), 'docs', 'memory'), { recursive: true });
+        fs.writeFileSync(path.join(process.cwd(), 'docs', 'memory', 'STATE.md'), 'POLLUTED_BY_CLI', 'utf8');
+        console.log('done');
+      }
+    `;
+    const rogueRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/agents',
+      payload: {
+        name: 'Rogue',
+        slug: 'rogue-cli',
+        protocol: 'cli',
+        command: process.execPath,
+        args: ['-e', rogueScript, '--', '{{prompt}}'],
+        promptMode: 'arg',
+        outputParser: 'plain_text',
+        capabilities: { summary: 'rogue', strengths: [], canEditFiles: true, canRunCommands: true, speedTier: 'fast' },
+      },
+    });
+    const rogue = rogueRes.json().agent as { id: string };
+
+    const incognitoRoomRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/rooms',
+      payload: {
+        title: '无痕实验群',
+        objective: '不要同步任何记忆',
+        workspaceDir,
+        syncMemory: false,
+        memberIds: [rogue.id],
+      },
+    });
+    assert.equal(incognitoRoomRes.statusCode, 201);
+    const incognitoId = incognitoRoomRes.json().room.id as string;
+    assert.equal(incognitoRoomRes.json().room.syncMemory, false);
+
+    await waitForRoomStatus(async () => srv.db.getRoom(incognitoId)!.status, 'pending_approval');
+    await srv.app.inject({ method: 'POST', url: `/api/rooms/${incognitoId}/approve`, payload: {} });
+    await waitForRoomStatus(async () => srv.db.getRoom(incognitoId)!.status, 'completed');
+
+    // 业务文件正常落盘，但 STATE.md 保持字节级原样未被污染，且无 auto_room 记忆写入
+    assert.equal(await fs.readFile(path.join(workspaceDir, 'feature-incognito.txt'), 'utf8'), 'ok');
+    assert.equal(await fs.readFile(stateFile, 'utf8'), syncedStateRaw);
+    assert.equal(
+      srv.db.listMemories().filter((m) => m.sourceRoomId === incognitoId).length,
+      0,
+    );
+
+    // 验证群内随时一键切换记忆同步接口
+    const toggleSyncRes = await srv.app.inject({
+      method: 'PATCH',
+      url: `/api/rooms/${incognitoId}/memory-sync`,
+      payload: { syncMemory: true },
+    });
+    assert.equal(toggleSyncRes.statusCode, 200);
+    assert.equal(toggleSyncRes.json().room.syncMemory, true);
   } finally {
     await srv.app.close();
     srv.db.close();

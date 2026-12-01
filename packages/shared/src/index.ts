@@ -186,6 +186,8 @@ export interface Room {
   executionEffort?: ReasoningEffort;
   /** 本任务群内针对各入座成员单独指定的模型/推理覆盖（agentId -> 选择） */
   memberModelChoices?: Record<string, RoomMemberModelChoice>;
+  /** 是否与 Codex / Antigravity / T3 Code 互通共享记忆（docs/memory/STATE.md 与长期记忆本，默认 true；设为 false 则无痕不同步） */
+  syncMemory?: boolean;
   /** 若由定时例行任务触发，记录来源 routineId */
   routineId?: string;
   status: RoomStatus;
@@ -228,6 +230,8 @@ export interface CreateRoomInput {
   executionEffort?: ReasoningEffort;
   /** 建群时按成员单独指定的本群模型覆盖 */
   memberModelChoices?: Record<string, RoomMemberModelChoice>;
+  /** 是否同步共享记忆（默认 true；false 时本次任务不读取/写入跨会话记忆，也不改动 docs/memory/STATE.md） */
+  syncMemory?: boolean;
   memberIds: string[];
   facilitatorId?: string;
   autoStartNegotiation?: boolean;
@@ -379,6 +383,8 @@ export interface RoutineTask {
   objective: string;
   workspaceDir: string;
   useWorktree: boolean;
+  /** 是否同步共享记忆（默认 true） */
+  syncMemory?: boolean;
   memberIds: string[];
   /** 触发频率（支持预设间隔或每日定点 HH:MM） */
   scheduleKind: 'interval_minutes' | 'daily_time';
@@ -403,6 +409,7 @@ export interface UpsertRoutineInput {
   objective: string;
   workspaceDir?: string;
   useWorktree?: boolean;
+  syncMemory?: boolean;
   memberIds: string[];
   scheduleKind: 'interval_minutes' | 'daily_time';
   scheduleValue: string;

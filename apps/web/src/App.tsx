@@ -919,6 +919,17 @@ export function App() {
     }
   };
 
+  const handleToggleMemorySync = async () => {
+    if (!activeRoom) return;
+    const next = activeRoom.syncMemory === false;
+    try {
+      const { room } = await api.updateRoomMemorySync(activeRoom.id, next);
+      setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
+    } catch (err) {
+      window.alert(`切换记忆同步状态失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const handleSend = async (renegotiate = false) => {
     if (!activeRoom || sending || (!inputText.trim() && pendingAttachments.length === 0)) return;
     const text = inputText.trim();
@@ -2078,6 +2089,27 @@ export function App() {
                                 : activeRoom.executionEffort === 'medium'
                                   ? '推理: 标准'
                                   : '推理: 自适应'}
+                          </span>
+                        </button>
+
+                        {/* 记忆互通 / 不同步记忆一键切换钮 */}
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleMemorySync()}
+                          title={
+                            activeRoom.syncMemory !== false
+                              ? '当前已开启共享记忆互通：自动读写项目 docs/memory/STATE.md 与 Codex / Antigravity / T3 Code 互通（点击切换为不同步）'
+                              : '当前为不同步记忆（无痕模式）：不读写长期记忆，并禁止成员改动 docs/memory/STATE.md（点击恢复同步）'
+                          }
+                          className={`flex h-7 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-medium transition ${
+                            activeRoom.syncMemory !== false
+                              ? 'border-[#CBE6D6] bg-[#EFFAF4] text-[#266B4C] hover:border-[#35855E]'
+                              : 'border-[#E6DBCD] bg-[#F5EFE6] text-[#8C7767] hover:border-[#C85A2B] hover:text-[#4A3A2E]'
+                          }`}
+                        >
+                          <Brain className="h-3 w-3" />
+                          <span>
+                            {activeRoom.syncMemory !== false ? '记忆: 同步' : '记忆: 不同步'}
                           </span>
                         </button>
 

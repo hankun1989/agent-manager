@@ -173,6 +173,11 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ memberModelChoices }),
     }),
+  updateRoomMemorySync: (id: string, syncMemory: boolean) =>
+    request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/memory-sync`, {
+      method: 'PATCH',
+      body: JSON.stringify({ syncMemory }),
+    }),
   negotiateRoom: (id: string, feedback?: string) =>
     request<{ ok: boolean; room: Room }>(`/api/rooms/${id}/negotiate`, {
       method: 'POST',

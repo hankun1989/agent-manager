@@ -65,7 +65,9 @@ export function MemoryModal({ memories, defaultWorkspaceDir, onClose, onRefresh 
               跨任务长期记忆本 ({memories.length})
             </h2>
             <p className="mt-0.5 text-xs text-[#7A6555]">
-              每次拉新群都会自动翻阅这本记忆笔记；任务完结后也会自动记下一条复盘，越合作越默契
+              绑定 Git 项目时自动与 Codex / Antigravity / T3 互通唯一的{' '}
+              <code className="rounded bg-white/80 px-1 font-mono text-[11px]">docs/memory/STATE.md</code>
+              （零重复存储）；也可在建群或群底栏随时切换「不同步记忆」
             </p>
           </div>
           <button

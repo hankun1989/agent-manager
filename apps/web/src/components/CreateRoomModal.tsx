@@ -5,7 +5,18 @@ import type {
   ReasoningEffort,
   RoomMemberModelChoice,
 } from '@am/shared';
-import { FolderOpen, FolderPlus, GitBranch, Link2, Paperclip, Rocket, Upload, Users, X } from 'lucide-react';
+import {
+  Brain,
+  FolderOpen,
+  FolderPlus,
+  GitBranch,
+  Link2,
+  Paperclip,
+  Rocket,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
 import { useRef, useState } from 'react';
 import { api } from '../api';
 import { processDataTransfer, processFileList } from '../attachments';
@@ -26,6 +37,7 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
   const [objective, setObjective] = useState('');
   const [workspaceDir, setWorkspaceDir] = useState(defaultWorkspaceDir === '/' ? '' : defaultWorkspaceDir);
   const [useWorktree, setUseWorktree] = useState(false);
+  const [syncMemory, setSyncMemory] = useState(true);
   const [executionEffort, setExecutionEffort] = useState<ReasoningEffort>('auto');
   const [memberModels, setMemberModels] = useState<Record<string, RoomMemberModelChoice>>({});
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
@@ -142,6 +154,7 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
         objective: objective.trim(),
         workspaceDir: workspaceDir.trim(),
         useWorktree: useWorktree && Boolean(workspaceDir.trim()),
+        syncMemory,
         executionEffort: executionEffort === 'auto' ? undefined : executionEffort,
         memberModelChoices:
           Object.keys(filteredMemberModels).length > 0 ? filteredMemberModels : undefined,
@@ -345,6 +358,33 @@ export function CreateRoomModal({ agents, defaultWorkspaceDir, onClose, onCreate
                 </span>
               </label>
             )}
+
+            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl border border-[#E6DBCD] bg-[#FAF4EB] px-3 py-2 text-[11px] text-[#5A483B]">
+              <span className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={syncMemory}
+                  onChange={(e) => setSyncMemory(e.target.checked)}
+                />
+                <Brain className="h-3.5 w-3.5 text-[#35855E]" />
+                <span>
+                  <strong>同步共享记忆</strong>（与 Codex / Antigravity / T3 互通{' '}
+                  <code className="rounded bg-white/80 px-1 font-mono text-[10px]">
+                    docs/memory/STATE.md
+                  </code>
+                  ；取消勾选则本次无痕不同步）
+                </span>
+              </span>
+              <span
+                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  syncMemory
+                    ? 'bg-[#E5F5EC] text-[#266B4C]'
+                    : 'bg-[#EFE6D9] text-[#7A6555]'
+                }`}
+              >
+                {syncMemory ? '已开启' : '不同步'}
+              </span>
+            </label>
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E6DBCD] bg-[#FAF4EB] px-3 py-2 text-[11px] text-[#5A483B]">
               <span>
