@@ -291,6 +291,8 @@ async function probeAcpCatalogOnce(agent: AgentConfig): Promise<ParsedAcpSession
       env: buildAugmentedEnv(agent.env),
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
+      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd),
+      windowsHide: true,
     });
 
     const done = (val: ParsedAcpSessionMeta | null) => {

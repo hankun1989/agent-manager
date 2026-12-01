@@ -9,7 +9,10 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEV_URL = process.env.AM_DESKTOP_URL;
-const ICON_PATH = path.resolve(__dirname, '../assets/icon.png');
+const ICON_PNG_PATH = path.resolve(__dirname, '../assets/icon.png');
+const ICON_ICO_PATH = path.resolve(__dirname, '../assets/icon.ico');
+const ICON_PATH =
+  process.platform === 'win32' && fs.existsSync(ICON_ICO_PATH) ? ICON_ICO_PATH : ICON_PNG_PATH;
 /** 本次桌面端启动专属的本机控制面会话凭证，防止外部网页跨站调用本地端口 */
 const AUTH_TOKEN = DEV_URL ? '' : crypto.randomBytes(24).toString('hex');
 
@@ -59,22 +62,33 @@ function saveWindowBounds(win) {
   }
 }
 
-/** 补全 macOS GUI 启动时默认缺失的常用 CLI PATH 目录 */
+/** 补全桌面端启动时默认缺失的常用 CLI PATH 目录（自动适配 macOS/Linux 与 Windows 分隔符） */
 function buildDesktopEnv(extra = {}) {
   const home = os.homedir();
-  const extraPaths = [
-    path.join(home, '.local', 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/usr/bin',
-    '/bin',
-  ];
+  const isWin = process.platform === 'win32';
+  const extraPaths = isWin
+    ? [
+        path.join(home, '.local', 'bin'),
+        process.env.APPDATA ? path.join(process.env.APPDATA, 'npm') : '',
+        path.join(home, 'AppData', 'Roaming', 'npm'),
+        path.join(home, 'scoop', 'shims'),
+        path.join(home, '.cargo', 'bin'),
+      ].filter(Boolean)
+    : [
+        path.join(home, '.local', 'bin'),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+        '/usr/bin',
+        '/bin',
+      ];
+  const currentPath = process.env.PATH ?? process.env.Path ?? '';
   const mergedPath = Array.from(
-    new Set([...extraPaths, ...(process.env.PATH ?? '').split(':').filter(Boolean)]),
-  ).join(':');
+    new Set([...extraPaths, ...currentPath.split(path.delimiter).filter(Boolean)]),
+  ).join(path.delimiter);
   return {
     ...process.env,
     PATH: mergedPath,
+    ...(isWin ? { Path: mergedPath } : {}),
     ...extra,
   };
 }
@@ -95,8 +109,11 @@ async function findAvailablePort(startPort = 4318) {
   return 0;
 }
 
-/** 寻找最合适的 Node 运行时（校验版本 >=22 以确保 node:sqlite 稳定，否则回退 Electron 内置 Node） */
+/** 寻找最合适的 Node 运行时（Windows 直接复用 Electron 内置 Node 22 免安装且不弹黑窗；macOS/Linux 优先校验本机 Node >=22） */
 function resolveNodeBinary() {
+  if (process.platform === 'win32') {
+    return { bin: process.execPath, useElectronAsNode: true };
+  }
   const candidates = ['/opt/homebrew/bin/node', '/usr/local/bin/node'];
   for (const c of candidates) {
     if (!fs.existsSync(c)) continue;
@@ -173,6 +190,7 @@ async function ensureLocalServer() {
       AM_DEFAULT_WORKSPACE: '',
     }),
     stdio: 'pipe',
+    windowsHide: true,
   });
   serverProc.on('exit', () => {
     serverExited = true;
@@ -258,6 +276,7 @@ function currentWindowBgColor() {
 }
 
 function createWindow(targetUrl) {
+  const isMac = process.platform === 'darwin';
   const savedBounds = loadWindowBounds();
   mainWindow = new BrowserWindow({
     ...savedBounds,
@@ -267,8 +286,9 @@ function createWindow(targetUrl) {
     backgroundColor: currentWindowBgColor(),
     icon: ICON_PATH,
     title: 'Agent Manager (AM)',
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    trafficLightPosition: { x: 15, y: 20 },
+    autoHideMenuBar: !isMac,
+    titleBarStyle: isMac ? 'hiddenInset' : 'default',
+    ...(isMac ? { trafficLightPosition: { x: 15, y: 20 } } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

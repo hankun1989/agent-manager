@@ -174,14 +174,15 @@ export function expandHomePath(p: string): string {
   return p;
 }
 
-/** 检测单个命令或绝对路径在本机是否存在且可执行 */
+/** 检测单个命令或绝对路径在本机是否存在且可执行（自动兼容 Unix which 与 Windows where.exe） */
 export async function probeExecutable(
   candidate: string,
 ): Promise<{ found: boolean; resolvedPath?: string }> {
   const expanded = expandHomePath(candidate);
-  if (expanded.includes(path.sep)) {
+  const isWin = process.platform === 'win32';
+  if (expanded.includes(path.sep) || (isWin && expanded.includes('/'))) {
     try {
-      await fs.access(expanded, fs.constants.X_OK);
+      await fs.access(expanded, isWin ? fs.constants.F_OK : fs.constants.X_OK);
       return { found: true, resolvedPath: expanded };
     } catch {
       return { found: false };
@@ -189,11 +190,19 @@ export async function probeExecutable(
   }
 
   try {
-    const { stdout } = await execFileAsync('which', [expanded], {
+    const probeBin = isWin ? 'where' : 'which';
+    const { stdout } = await execFileAsync(probeBin, [expanded], {
       env: buildAugmentedEnv(),
       timeout: 3000,
+      windowsHide: true,
     });
-    const resolved = stdout.trim().split('\n')[0];
+    const lines = stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const resolved = isWin
+      ? lines.find((l) => /\.(exe|cmd|bat|com)$/i.test(l)) ?? lines[0]
+      : lines[0];
     if (resolved) {
       return { found: true, resolvedPath: resolved };
     }
@@ -203,15 +212,17 @@ export async function probeExecutable(
   return { found: false };
 }
 
-/** 安全探测命令版本号（超时 3 秒，不阻塞） */
+/** 安全探测命令版本号（超时 3 秒，不阻塞，兼容 Windows .cmd 包装脚本） */
 export async function probeVersion(resolvedPath: string, versionArgs?: string[]): Promise<string | undefined> {
   if (!versionArgs || versionArgs.length === 0) return undefined;
   try {
     const { stdout } = await execFileAsync(resolvedPath, versionArgs, {
       env: buildAugmentedEnv(),
       timeout: 3000,
+      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolvedPath),
+      windowsHide: true,
     });
-    const firstLine = stdout.trim().split('\n')[0]?.trim();
+    const firstLine = stdout.trim().split(/\r?\n/)[0]?.trim();
     return firstLine ? firstLine.slice(0, 80) : undefined;
   } catch {
     return undefined;

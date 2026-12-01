@@ -5,8 +5,19 @@ import path from 'node:path';
 import { parseStreamLine, stripAnsi } from './parsers.js';
 import { estimateTokens, type DriverRunOptions, type DriverRunResult, type DriverUsageInfo } from './types.js';
 
+/** 判断 Windows 下是否需要通过 cmd shell 拉起（npm 全局安装的 .cmd/.bat CLI 必须走 shell，且禁止弹出黑窗） */
+export function needsWindowsShell(command: string): boolean {
+  if (process.platform !== 'win32') return false;
+  if (/\.(cmd|bat)$/i.test(command)) return true;
+  // 无扩展名的短命令名（如 codex / claude / grok）在 Windows 上通常指向 .cmd 包装脚本
+  if (!command.includes('\\') && !command.includes('/') && !/\.exe$/i.test(command)) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * 终止整个子进程树（Unix 下通过独立进程组 -pid 清理孙进程），并以真实退出态替代 child.killed 判断 SIGKILL 兜底
+ * 终止整个子进程树（Unix 下通过独立进程组 -pid 清理孙进程；Windows 下调用 taskkill /T /F 递归清理），并以真实退出态判断兜底
  */
 export function terminateProcessTree(
   child: ChildProcess,
@@ -16,6 +27,19 @@ export function terminateProcessTree(
   if (isExited()) return;
   const pid = child.pid;
   const sendSignal = (sig: NodeJS.Signals) => {
+    if (pid && process.platform === 'win32') {
+      try {
+        const killer = spawn(
+          'taskkill',
+          sig === 'SIGKILL' ? ['/pid', String(pid), '/T', '/F'] : ['/pid', String(pid), '/T'],
+          { windowsHide: true, stdio: 'ignore' },
+        );
+        killer.unref();
+        return;
+      } catch {
+        // 回退到默认 child.kill
+      }
+    }
     if (pid && process.platform !== 'win32') {
       try {
         process.kill(-pid, sig);
@@ -60,18 +84,29 @@ function mergeNoProxyList(...values: Array<string | undefined>): string {
   return result.join(',');
 }
 
-/** 构造带常见本机 CLI 目录的完整 PATH，并剥离外部宿主可能注入的私有凭据隔离变量 */
+/** 构造带常见本机 CLI 目录的完整 PATH（自动兼容 macOS/Linux 冒号与 Windows 分号分隔符），并剥离外部宿主可能注入的私有凭据隔离变量 */
 export function buildAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
   const home = os.homedir();
-  const extraPaths = [
-    path.join(home, '.local', 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/usr/bin',
-    '/bin',
-  ];
-  const currentPath = process.env.PATH ?? '';
-  const mergedPath = Array.from(new Set([...extraPaths, ...currentPath.split(':').filter(Boolean)])).join(':');
+  const isWin = process.platform === 'win32';
+  const extraPaths = isWin
+    ? [
+        path.join(home, '.local', 'bin'),
+        process.env.APPDATA ? path.join(process.env.APPDATA, 'npm') : '',
+        path.join(home, 'AppData', 'Roaming', 'npm'),
+        path.join(home, 'scoop', 'shims'),
+        path.join(home, '.cargo', 'bin'),
+      ].filter(Boolean)
+    : [
+        path.join(home, '.local', 'bin'),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+        '/usr/bin',
+        '/bin',
+      ];
+  const currentPath = process.env.PATH ?? process.env.Path ?? '';
+  const mergedPath = Array.from(
+    new Set([...extraPaths, ...currentPath.split(path.delimiter).filter(Boolean)]),
+  ).join(path.delimiter);
   const cleanBase: NodeJS.ProcessEnv = { ...process.env };
   // 防止从外部容器/宿主启动时，宿主私有的临时目录覆盖用户本机真实的 Antigravity 登录态
   delete cleanBase.AGY_ACP_FORCE_FILE_STORAGE;
@@ -87,6 +122,7 @@ export function buildAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.Pro
   return {
     ...cleanBase,
     PATH: mergedPath,
+    ...(isWin ? { Path: mergedPath } : {}),
     NO_COLOR: '1',
     TERM: 'dumb',
     ...(extraEnv ?? {}),
@@ -294,6 +330,8 @@ async function runCliDriverOnce(
         env: buildAugmentedEnv(agent.env),
         stdio: [effectivePromptMode === 'stdin' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
+        shell: needsWindowsShell(agent.command),
+        windowsHide: true,
       });
 
       let content = '';

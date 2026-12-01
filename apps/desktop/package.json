@@ -11,7 +11,8 @@
     "stage": "node scripts/stage-bundle.mjs",
     "start": "electron .",
     "dev": "AM_DESKTOP_URL=http://127.0.0.1:5173 electron .",
-    "pack:mac": "node scripts/stage-bundle.mjs && node scripts/package-mac.mjs"
+    "pack:mac": "node scripts/stage-bundle.mjs && node scripts/package-mac.mjs",
+    "pack:win": "node scripts/stage-bundle.mjs && node scripts/package-win.mjs"
   },
   "devDependencies": {
     "electron": "^35.1.5"

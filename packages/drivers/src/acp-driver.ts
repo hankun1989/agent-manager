@@ -200,6 +200,8 @@ async function createPooledSession(
     env: buildAugmentedEnv(agent.env),
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: process.platform !== 'win32',
+    shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(agent.command),
+    windowsHide: true,
   });
 
   const entry: PooledAcpSession = {

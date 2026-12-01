@@ -303,7 +303,7 @@ export async function createCustomSkill(
       await fs.mkdir(globalDir, { recursive: true });
       const exists = await fs.lstat(linkPath).then(() => true).catch(() => false);
       if (!exists) {
-        await fs.symlink(targetDir, linkPath, 'dir');
+        await fs.symlink(targetDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
       }
     } catch {
       // 软链可选，不影响主创建成功
@@ -357,7 +357,7 @@ export async function importSkillFromLocalPath(
         throw new Error(`AM 技能库中已存在同名实体技能「${slug}」`);
       }
     }
-    await fs.symlink(realSourceDir, linkTarget, 'dir');
+    await fs.symlink(realSourceDir, linkTarget, process.platform === 'win32' ? 'junction' : 'dir');
   }
 
   invalidateSkillsCache();

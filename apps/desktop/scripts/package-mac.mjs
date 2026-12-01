@@ -63,8 +63,8 @@ async function packageMac() {
   const pkg = JSON.parse(await fs.readFile(path.join(desktopRoot, 'package.json'), 'utf8'));
   const version = pkg.version || '0.2.0';
 
-  await fs.rm(releaseDir, { recursive: true, force: true });
   await fs.mkdir(releaseDir, { recursive: true });
+  await fs.rm(appBundlePath, { recursive: true, force: true });
 
   // 1. 生成标准 macOS .icns 图标
   const pngIcon = path.join(desktopRoot, 'assets/icon.png');

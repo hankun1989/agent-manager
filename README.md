@@ -1,6 +1,6 @@
 # Agent Manager (AM)
 
-**本地多 CLI Agent 动态协商工作群** —— 100% 纯本机 CLI / ACP 驱动、零付费 API 账单，纯净日光白 + 跟随系统自适应石墨深色的原生 macOS 桌面应用。
+**本地多 CLI Agent 动态协商工作群** —— 100% 纯本机 CLI / ACP 驱动、零付费 API 账单，纯净日光白 + 跟随系统自适应石墨深色的跨平台桌面应用（支持 **macOS Apple Silicon** 与 **Windows 10/11 x64**）。
 
 > **核心理念**：不是把多个 AI 各自关在孤立终端里盲跑，而是把你电脑里已登录订阅的 **Codex、Antigravity、Grok、Claude Code、Muse** 等 CLI 成员请进同一个协作群——先面对面讨论方案、交叉互评收敛，由你点头拍板后再按角色持麦接力交付与互相 Review。
 
@@ -46,7 +46,16 @@
 
 ---
 
-## 本地开发与 macOS 打包
+## 下载安装（macOS & Windows）
+
+前往本仓库右侧 **[Releases](https://github.com/hankun1989/agent-manager/releases)** 页面直接下载开箱即用安装包（均内置 Node 22 运行时，无需额外安装 Node.js）：
+
+- **macOS (Apple Silicon arm64)**：下载 `Agent-Manager-0.2.0-arm64.dmg`，双击挂载后将 `Agent Manager.app` 拖入「应用程序」即可（如首次打开提示未知开发者，右键 → 打开即可放行）。
+- **Windows 10/11 (x64 免安装绿色版)**：下载 `Agent-Manager-0.2.0-win-x64.zip`，完整解压到任意目录后双击 `Agent Manager.exe` 启动（如 SmartScreen 提醒，点「更多信息」→「仍要运行」）。
+
+---
+
+## 本地开发与双端打包
 
 要求 **Node.js >= 22.5.0**（使用内置 `node:sqlite`，零原生 C++ 编译依赖）。
 
@@ -57,14 +66,17 @@ ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/" npm install
 # 2. 启动本地 Web 开发模式（后端 4310 + 前端 5173）
 npm run dev
 
-# 3. 打包独立 macOS Apple Silicon 桌面应用（输出 Agent Manager.app 与 .dmg）
+# 3. 打包 macOS Apple Silicon 桌面应用（输出 Agent Manager.app 与 .dmg）
 npm run package:mac
 
-# 4. 运行全量类型检查与自动化回归测试
+# 4. 打包 Windows x64 免安装绿色版（输出 Agent-Manager-0.2.0-win-x64.zip，支持在 macOS / Windows 上直接构建）
+npm run package:win
+
+# 5. 运行全量类型检查与自动化回归测试
 npm run typecheck && npm test
 ```
 
-打包产物输出至：`apps/desktop/release/Agent Manager.app` 与 `apps/desktop/release/Agent-Manager-0.2.0-arm64.dmg`。
+打包产物输出至：`apps/desktop/release/Agent-Manager-0.2.0-arm64.dmg` 与 `apps/desktop/release/Agent-Manager-0.2.0-win-x64.zip`。
 
 ---
 
