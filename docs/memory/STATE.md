@@ -1,7 +1,7 @@
 ---
-last_updated_at: 2026-12-02T07:22:00+08:00
+last_updated_at: 2026-12-02T07:23:00+08:00
 last_updated_by: T3 Code (Antigravity)
-last_synced_commit: 785414c
+last_synced_commit: 8ad8ca8
 branch: main
 ---
 
@@ -31,8 +31,8 @@ branch: main
   - 默认与 T3 Code / Codex / Antigravity 互通唯一 `<gitRoot>/docs/memory/STATE.md`；关闭 `syncMemory: false` 时注入禁写指令并由 `withStateMdGuardWhenDisabled` 字节级无损保护 `STATE.md`。
 
 ## 最近变更摘要（滚动保留最新 5 条）
-- `e6de06e`：补齐 Windows 10/11 全链路跨平台适配与 `package-win.mjs` 免安装绿色版打包链路，生成多分辨率 `icon.ico` 与双端文档
 - `c19f399`：引入 `@container/composer` 重构输入舱为恒定单行底栏（发送按钮 `h-8` 永久锚定右下角不掉行），更新本地客户端与 GitHub Release `v0.2.0` 双端包
 - `75119b0`：补齐 AM 协作核心短板——新增已有房间动态绑定/更换工作目录（含未合并 Worktree 保护与最近目录快捷芯片）、拍板卡缺目录前置预警、审查 Prompt 真实只读环境事实注入、步骤阻塞结构化归因 + 带记忆重试 + 一键人工决策条、以及对话运行中与完结收尾追问自动排队接力执行（26/26 测试通过）
 - `785414c`：发布 `v0.2.1`（更新版本号与双端文档，重打并更新本地 `/Applications/Agent Manager.app` 与 GitHub Release `v0.2.1` macOS/Windows 双端包）
-- 本次提交（2026-12-02 · T3 Code Antigravity）：新增「跳过开场互评（极速出方案 `negotiationMode: 'fast'`）」开关与方案主控指定功能——跳过全员自荐与 1.5 轮互评，默认优先由 Antigravity（支持自由切换任意在座成员）一步生成精简 2~3 步《角色与流程草案》，记忆用户上次开关偏好，全量 27/27 测试通过。
+- `8ad8ca8`：新增「跳过开场互评（极速出方案 `negotiationMode: 'fast'`）」开关与方案主控指定功能——跳过全员自荐与 1.5 轮互评，默认优先由 Antigravity（支持自由切换任意在座成员）一步生成精简 2~3 步《角色与流程草案》，记忆用户上次开关偏好，全量 27/27 测试通过
+- 本次提交（2026-12-02 · T3 Code Antigravity）：发布 `v0.2.2`（更新版本号与双端文档，重打并更新本地 `/Applications/Agent Manager.app` 与 GitHub Release `v0.2.2` macOS/Windows 双端包）。
