@@ -1,7 +1,7 @@
 ---
-last_updated_at: 2026-12-01T21:37:00+08:00
-last_updated_by: Antigravity
-last_synced_commit: bd637e8
+last_updated_at: 2026-12-01T22:44:00+08:00
+last_updated_by: T3 Code (Antigravity)
+last_synced_commit: 5c50923
 branch: main
 ---
 
@@ -30,8 +30,8 @@ branch: main
   - 默认与 T3 Code / Codex / Antigravity 互通唯一 `<gitRoot>/docs/memory/STATE.md`；关闭 `syncMemory: false` 时注入禁写指令并由 `withStateMdGuardWhenDisabled` 字节级无损保护 `STATE.md`。
 
 ## 最近变更摘要（滚动保留最新 5 条）
-- `f63fed6`：实现 macOS 关闭窗口原生常驻隐藏免重载、窗口坐标尺寸记忆、首屏单趟合并注水与 `useLayoutEffect` 瞬时贴底滚动
 - `ee563ce`：原生打通 `<项目>/docs/memory/STATE.md` 跨工具共享记忆与可切换的「不同步记忆（无痕）」双保险开关
 - `7f18090`：升级纯净白（`#FFFFFF`）+ 跟随系统石墨深色（`#131417`）原生 macOS UI，并新增跨 CLI 零拷贝技能库（房间挂载与 `$skill` 动态 SOP 注入）
 - `bd637e8`：落地 Sonner 风格堆叠 `<Toaster>` 与原生 Sheet 确认框，修复技能浮层首帧跳闪并实现触发角锚点缩放、分层 `Esc` 关闭、居中路径缩略与无障碍减动效适配
-- 本次提交（2026-12-01 · Antigravity）：`buildAugmentedEnv` 默认合并 `127.0.0.1,localhost,::1` 至 `NO_PROXY`/`no_proxy`（根治 macOS 开启系统 SOCKS 代理时 `agy_acp_server.par` 报缺 `python-socks` 导致 `Internal error`），透出 ACP `error.data.details` 并修复握手失败时的子进程泄漏，补齐单测并打包更新 `/Applications/Agent Manager.app`。
+- `5c50923`：`buildAugmentedEnv` 合并 loopback 至 `NO_PROXY`/`no_proxy` 根治系统 SOCKS 代理下 ACP `Internal error`，透出 `error.data.details` 并修复握手失败子进程泄漏
+- 本次提交（2026-12-01 · T3 Code Antigravity）：引入全三栏容器查询（`@container/left`、`@container/center`、`@container/right`、`@container/usage`）重构 `UsageSummaryCard` 与左右中三栏窄宽布局，实现「原生精确」圆点胶囊 `0fr↔1fr` 连续折叠形变与阶段条/Tab 图标平滑收展，修正 ACP 缓存读分桶口径归一化与百分比保底误抬，补齐单测（`24/24` 通过）并更新 `/Applications/Agent Manager.app`。

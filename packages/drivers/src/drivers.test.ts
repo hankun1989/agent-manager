@@ -91,6 +91,35 @@ test('extractUsageObject extracts Antigravity ACP exact usage with cachedReadTok
   });
 });
 
+test('extractUsageObject normalizes exclusive cachedReadTokens buckets into inclusive inputTokens', () => {
+  // 1) cachedReadTokens > inputTokens 时必然是分桶上报（如 Antigravity 续聊高命中回合）
+  const highCache = extractUsageObject({
+    inputTokens: 3242,
+    cachedReadTokens: 18796,
+    outputTokens: 1672,
+  });
+  assert.deepEqual(highCache, {
+    inputTokens: 22038,
+    outputTokens: 1672,
+    cachedInputTokens: 18796,
+    exact: true,
+  });
+
+  // 2) cachedReadTokens < inputTokens 但 totalTokens 明显等于 input + cached + output 时同样归并
+  const withTotal = extractUsageObject({
+    totalTokens: 21419,
+    inputTokens: 12007,
+    cachedReadTokens: 8192,
+    outputTokens: 1220,
+  });
+  assert.deepEqual(withTotal, {
+    inputTokens: 20199,
+    outputTokens: 1220,
+    cachedInputTokens: 8192,
+    exact: true,
+  });
+});
+
 test('parseMuseJsonlLine extracts Grok streaming-json thought, text and usage', () => {
   const thoughtEvt = parseMuseJsonlLine(JSON.stringify({ type: 'thought', data: '正在分析问题…' }));
   assert.equal(thoughtEvt.thinkingDelta, '正在分析问题…');

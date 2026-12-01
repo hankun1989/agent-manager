@@ -1205,9 +1205,14 @@ export function App() {
       base.totalCalls > 0
         ? ((base.totalOutputTokens > 0 ? base.totalOutputTokens : base.totalTokens) / sec).toFixed(1)
         : '0.0';
+    // 兼容历史分桶记录（cached > input 时以 input + cached 作为有效总输入分母，避免出现 >100% 失真命中率）
+    const effectiveInputForCache =
+      base.totalCachedInputTokens > base.totalInputTokens
+        ? base.totalInputTokens + base.totalCachedInputTokens
+        : base.totalInputTokens;
     const cachePct =
-      base.totalInputTokens > 0
-        ? Math.round((base.totalCachedInputTokens / base.totalInputTokens) * 100)
+      effectiveInputForCache > 0
+        ? Math.min(100, Math.round((base.totalCachedInputTokens / effectiveInputForCache) * 100))
         : 0;
     const recent5hTok = usageAnalytics?.recent5hTokens ?? 0;
     const recent5hCalls = usageAnalytics?.recent5hCalls ?? 0;
@@ -1365,7 +1370,7 @@ export function App() {
       {showLeftPane && (
         <aside
           style={showCenterPane || showRightPane ? { width: `${leftWidth}px` } : undefined}
-          className={`flex flex-col border-r border-am-border bg-am-sidebar ${
+          className={`@container/left flex flex-col border-r border-am-border bg-am-sidebar ${
             showCenterPane || showRightPane ? 'shrink-0' : 'min-w-0 flex-1'
           }`}
         >
@@ -1467,54 +1472,56 @@ export function App() {
             )}
           </div>
 
-          {/* 左栏底部：无框轻量工具行 + 就位成员点选条 */}
+          {/* 左栏底部：无框轻量工具行 + 就位成员点选条（窄栏 200px 自动 2x2 防挤换行） */}
           <div className="border-t border-am-border px-2.5 py-2.5">
-            <div className="mb-2 grid grid-cols-4 gap-0.5 rounded-[9px] bg-am-subtle p-0.5 text-[10.5px]">
+            <div className="mb-2 grid grid-cols-2 gap-0.5 rounded-[9px] bg-am-subtle p-0.5 text-[10.5px] @[255px]/left:grid-cols-4">
               <button
                 type="button"
                 onClick={() => setShowRegistry(true)}
-                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
+                className="am-tabular flex items-center justify-center gap-1 whitespace-nowrap rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
                 title="管理本机 CLI 成员"
               >
-                <Settings2 className="h-3 w-3 text-am-accent" />
+                <Settings2 className="h-3 w-3 shrink-0 text-am-accent" />
                 <span>成员 {enabledAgents.length}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowSkills(true)}
-                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
+                className="am-tabular flex items-center justify-center gap-1 whitespace-nowrap rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
                 title="跨 CLI 共享技能库（查看、挂载或安装 Skills）"
               >
-                <Wand2 className="h-3 w-3 text-am-accent" />
+                <Wand2 className="h-3 w-3 shrink-0 text-am-accent" />
                 <span>技能 {skills.length}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowMemories(true)}
-                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
+                className="am-tabular flex items-center justify-center gap-1 whitespace-nowrap rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
                 title="查看长期记忆本"
               >
-                <Brain className="h-3 w-3 text-am-soft" />
+                <Brain className="h-3 w-3 shrink-0 text-am-soft" />
                 <span>记忆 {memories.length}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowRoutines(true)}
-                className="am-tabular flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
+                className="am-tabular flex items-center justify-center gap-1 whitespace-nowrap rounded-[7px] py-1.5 font-medium text-am-soft transition-colors duration-150 hover:bg-am-surface hover:text-am-ink"
                 title="定时例行任务"
               >
-                <CalendarClock className="h-3 w-3 text-am-ok" />
+                <CalendarClock className="h-3 w-3 shrink-0 text-am-ok" />
                 <span>例行 {routines.filter((r) => r.enabled).length}</span>
               </button>
             </div>
 
             <div className="px-1">
-              <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-medium text-am-muted">
-                <span>{activeRoom ? '在群成员 · 点击进退' : '本机就绪 CLI'}</span>
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-[10.5px] font-medium text-am-muted">
+                <span className="min-w-0 truncate">
+                  {activeRoom ? '在群成员 · 点击进退' : '本机就绪 CLI'}
+                </span>
                 <button
                   type="button"
                   onClick={() => setShowUsageDashboard(true)}
-                  className="font-medium text-am-accent hover:underline"
+                  className="shrink-0 whitespace-nowrap font-medium text-am-accent hover:underline"
                 >
                   用量看板 ↗
                 </button>
@@ -1607,7 +1614,7 @@ export function App() {
           if (chatDragDepthRef.current === 0) setChatDragging(false);
         }}
         onDrop={(e) => void handleChatDrop(e)}
-        className="relative flex min-w-0 flex-1 flex-col bg-am-canvas"
+        className="@container/center relative flex min-w-0 flex-1 flex-col bg-am-canvas"
       >
         {chatDragging && activeRoom && (
           <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-am-accent bg-am-surface/95 shadow-lg">
@@ -1807,7 +1814,7 @@ export function App() {
           <>
             {/* 顶部群 Header（实体纯白/石墨背景免高斯模糊重绘，固定 h-14 = 56px 三栏严丝合缝） */}
             <header
-              className={`am-drag-region flex h-14 shrink-0 items-center justify-between gap-3 border-b border-am-border bg-am-canvas px-5 ${
+              className={`am-drag-region flex h-14 shrink-0 items-center justify-between gap-3 overflow-hidden border-b border-am-border bg-am-canvas px-5 ${
                 isMac && !showLeftPane ? 'pl-21' : ''
               }`}
             >
@@ -1844,22 +1851,26 @@ export function App() {
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
-                <div className="hidden items-center gap-0.5 rounded-[10px] bg-am-subtle p-0.5 text-[11px] xl:flex">
-                  {PHASE_STEPS.map((p) => {
-                    const active = p.key.includes(activeRoom.status);
-                    return (
-                      <span
-                        key={p.label}
-                        className={`rounded-[8px] px-2.5 py-0.5 transition-colors duration-150 ${
-                          active
-                            ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
-                            : 'text-am-muted'
-                        }`}
-                      >
-                        {p.label}
-                      </span>
-                    );
-                  })}
+                <div className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity] duration-220 ease-[var(--am-ease-out)] motion-reduce:transition-none @[760px]/center:grid-cols-[1fr] @[760px]/center:opacity-100">
+                  <div className="overflow-hidden">
+                    <div className="flex items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-am-subtle p-0.5 text-[11px]">
+                      {PHASE_STEPS.map((p) => {
+                        const active = p.key.includes(activeRoom.status);
+                        return (
+                          <span
+                            key={p.label}
+                            className={`rounded-[8px] px-2.5 py-0.5 transition-colors duration-150 ${
+                              active
+                                ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
+                                : 'text-am-muted'
+                            }`}
+                          >
+                            {p.label}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
                 {(activeRoom.status === 'negotiating' || activeRoom.status === 'executing') && (
@@ -2221,33 +2232,39 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => filePickerRef.current?.click()}
-                          className="am-pressable flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
+                          className="am-pressable flex h-7 items-center rounded-[8px] px-2 text-[12px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
                           title="选择文件、照片或 Excel/CSV 表格（支持拖放或 Cmd+V 粘贴截图）"
                         >
-                          <Paperclip className="h-3.5 w-3.5 text-am-muted" />
-                          <span className="hidden sm:inline">文件</span>
+                          <Paperclip className="h-3.5 w-3.5 shrink-0 text-am-muted" />
+                          <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[580px]/center:ml-1 @[580px]/center:grid-cols-[1fr] @[580px]/center:opacity-100">
+                            <span className="overflow-hidden whitespace-nowrap">文件</span>
+                          </span>
                         </button>
                         <button
                           type="button"
                           onClick={() => void handlePickNativeFolderRef()}
-                          className="am-pressable flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
+                          className="am-pressable flex h-7 items-center rounded-[8px] px-2 text-[12px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
                           title="拖入或选择整个文件夹"
                         >
-                          <FolderPlus className="h-3.5 w-3.5 text-am-muted" />
-                          <span className="hidden sm:inline">文件夹</span>
+                          <FolderPlus className="h-3.5 w-3.5 shrink-0 text-am-muted" />
+                          <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[580px]/center:ml-1 @[580px]/center:grid-cols-[1fr] @[580px]/center:opacity-100">
+                            <span className="overflow-hidden whitespace-nowrap">文件夹</span>
+                          </span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setShowPathBar((v) => !v)}
-                          className={`am-pressable flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium ${
+                          className={`am-pressable flex h-7 items-center rounded-[8px] px-2 text-[12px] font-medium ${
                             showPathBar
                               ? 'bg-am-ok-soft text-am-ok'
                               : 'text-am-soft hover:bg-am-subtle hover:text-am-ink'
                           }`}
                           title="零拷贝引用本机绝对路径"
                         >
-                          <Link2 className="h-3.5 w-3.5" />
-                          <span className="hidden sm:inline">路径</span>
+                          <Link2 className="h-3.5 w-3.5 shrink-0" />
+                          <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[580px]/center:ml-1 @[580px]/center:grid-cols-[1fr] @[580px]/center:opacity-100">
+                            <span className="overflow-hidden whitespace-nowrap">路径</span>
+                          </span>
                         </button>
 
                         <span className="mx-0.5 h-3.5 w-px bg-am-border-strong" />
@@ -2332,18 +2349,22 @@ export function App() {
                             type="button"
                             onClick={() => setShowUsageDashboard(true)}
                             title="打开用量洞察看板 (⌘U)"
-                            className="am-tabular flex h-7 items-center gap-2 rounded-[8px] px-2 text-[11px] font-medium text-am-muted transition-colors duration-150 hover:bg-am-subtle hover:text-am-ink"
+                            className="am-tabular flex h-7 items-center rounded-[8px] px-2 text-[11px] font-medium text-am-muted transition-colors duration-150 hover:bg-am-subtle hover:text-am-ink"
                           >
-                            <span className="hidden items-center gap-1 xl:inline-flex">
-                              <Zap className="h-3 w-3 text-am-accent" />
-                              {telemetryMetrics.tps}/s
+                            <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[660px]/center:mr-2 @[660px]/center:grid-cols-[1fr] @[660px]/center:opacity-100">
+                              <span className="inline-flex items-center gap-1 overflow-hidden whitespace-nowrap">
+                                <Zap className="h-3 w-3 shrink-0 text-am-accent" />
+                                {telemetryMetrics.tps}/s
+                              </span>
                             </span>
-                            <span className="hidden items-center gap-1 xl:inline-flex">
-                              <Database className="h-3 w-3 text-am-ok" />
-                              {telemetryMetrics.cachePct}%
+                            <span className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[660px]/center:mr-2 @[660px]/center:grid-cols-[1fr] @[660px]/center:opacity-100">
+                              <span className="inline-flex items-center gap-1 overflow-hidden whitespace-nowrap">
+                                <Database className="h-3 w-3 shrink-0 text-am-ok" />
+                                {telemetryMetrics.cachePct}%
+                              </span>
                             </span>
-                            <span className="inline-flex items-center gap-1">
-                              <Gauge className="h-3 w-3 text-am-muted" />
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                              <Gauge className="h-3 w-3 shrink-0 text-am-muted" />
                               {telemetryMetrics.roomTok}
                             </span>
                           </button>
@@ -2445,7 +2466,7 @@ export function App() {
       {showRightPane && (
       <aside
         style={showCenterPane ? { width: `${rightWidth}px` } : undefined}
-        className={`flex flex-col border-l border-am-border bg-am-sidebar ${
+        className={`@container/right flex flex-col border-l border-am-border bg-am-sidebar ${
           showCenterPane ? 'shrink-0' : 'min-w-0 flex-1'
         }`}
       >
@@ -2454,57 +2475,61 @@ export function App() {
             isMac && !showLeftPane && !showCenterPane ? 'pl-21' : ''
           }`}
         >
-          {/* 凹槽分段切换器（消除四个等重独立按钮的杂乱感） */}
+          {/* 凹槽分段切换器（窄栏时 Tab 小图标平滑收折，240px 下 4 个标签零换行、零硬闪） */}
           <div className="grid min-w-0 flex-1 grid-cols-4 gap-0.5 rounded-[10px] bg-am-subtle p-0.5">
             <button
               type="button"
               onClick={() => setRightTab('workflow')}
-              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition-colors duration-150 ${
+              className={`flex items-center justify-center whitespace-nowrap rounded-[8px] py-1.5 transition-colors duration-150 ${
                 rightTab === 'workflow'
                   ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
                   : 'font-medium text-am-muted hover:text-am-ink'
               }`}
             >
-              <Layers className="h-3 w-3" /> 流程
+              <Layers className="h-3 w-0 shrink-0 opacity-0 transition-[width,margin,opacity] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[285px]/right:mr-1 @[285px]/right:w-3 @[285px]/right:opacity-100" />
+              流程
             </button>
             <button
               type="button"
               onClick={() => setRightTab('artifacts')}
-              className={`am-tabular flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition-colors duration-150 ${
+              className={`am-tabular flex items-center justify-center whitespace-nowrap rounded-[8px] py-1.5 transition-colors duration-150 ${
                 rightTab === 'artifacts'
                   ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
                   : 'font-medium text-am-muted hover:text-am-ink'
               }`}
             >
-              <FileText className="h-3 w-3" /> 产物({artifacts.length})
+              <FileText className="h-3 w-0 shrink-0 opacity-0 transition-[width,margin,opacity] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[285px]/right:mr-1 @[285px]/right:w-3 @[285px]/right:opacity-100" />
+              产物({artifacts.length})
             </button>
             <button
               type="button"
               onClick={() => setRightTab('git')}
-              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition-colors duration-150 ${
+              className={`flex items-center justify-center whitespace-nowrap rounded-[8px] py-1.5 transition-colors duration-150 ${
                 rightTab === 'git'
                   ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
                   : 'font-medium text-am-muted hover:text-am-ink'
               }`}
             >
-              <GitBranch className="h-3 w-3" /> Git
+              <GitBranch className="h-3 w-0 shrink-0 opacity-0 transition-[width,margin,opacity] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[285px]/right:mr-1 @[285px]/right:w-3 @[285px]/right:opacity-100" />
+              Git
             </button>
             <button
               type="button"
               onClick={() => setRightTab('usage')}
-              className={`flex items-center justify-center gap-1 rounded-[8px] py-1.5 transition-colors duration-150 ${
+              className={`flex items-center justify-center whitespace-nowrap rounded-[8px] py-1.5 transition-colors duration-150 ${
                 rightTab === 'usage'
                   ? 'bg-am-surface font-semibold text-am-ink shadow-2xs'
                   : 'font-medium text-am-muted hover:text-am-ink'
               }`}
             >
-              <BarChart3 className="h-3 w-3" /> 用量
+              <BarChart3 className="h-3 w-0 shrink-0 opacity-0 transition-[width,margin,opacity] duration-200 ease-[var(--am-ease-out)] motion-reduce:transition-none @[285px]/right:mr-1 @[285px]/right:w-3 @[285px]/right:opacity-100" />
+              用量
             </button>
           </div>
           {!showCenterPane && renderPaneToggles()}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3.5">
+        <div className="flex-1 overflow-y-auto px-2.5 py-3 @[300px]/right:p-3.5">
           {!activeRoom && rightTab !== 'usage' ? (
             <div className="py-12 text-center text-xs text-am-muted">选择或新建一个房间查看协作进度</div>
           ) : rightTab === 'workflow' && activeRoom ? (
@@ -2602,27 +2627,40 @@ export function App() {
                   </button>
                 </div>
 
-                <div className="am-paper-card divide-y divide-am-border rounded-2xl px-3.5 py-1">
+                <div className="am-paper-card divide-y divide-am-border rounded-2xl px-3 py-1 @[300px]/right:px-3.5">
                   {activeMembers.map((m) => {
                     const role = activeRoom.plan?.roles.find((r) => r.agentId === m.id);
                     const memberAct = roomActivities.find((a) => a.agentId === m.id);
                     return (
                       <div key={m.id} className="group py-2.5 text-xs">
-                        <div className="flex items-center gap-2">
-                          <AgentAvatar agent={m} size="sm" working={Boolean(memberAct)} />
+                        <div className="flex items-start gap-2">
+                          <div className="pt-0.5">
+                            <AgentAvatar agent={m} size="sm" working={Boolean(memberAct)} />
+                          </div>
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center justify-between gap-1.5">
                               <span className="truncate font-semibold text-am-ink">{m.name}</span>
                               {memberAct ? (
-                                <span className="am-tabular ml-auto shrink-0 font-mono text-[10.5px] font-semibold text-am-ok">
+                                <span className="am-tabular shrink-0 whitespace-nowrap font-mono text-[10.5px] font-semibold text-am-ok">
                                   运行 {formatElapsed(memberAct.startedAt, nowMs)}
                                 </span>
                               ) : (
-                                <span className="ml-auto truncate text-[11px] font-medium text-am-accent">
+                                <span
+                                  title={role ? role.roleTitle : '待定角色'}
+                                  className="hidden truncate text-[11px] font-medium text-am-accent @[300px]/right:inline"
+                                >
                                   {role ? role.roleTitle : '待定角色'}
                                 </span>
                               )}
                             </div>
+                            {!memberAct && (
+                              <div
+                                title={role ? role.roleTitle : '待定角色'}
+                                className="mt-0.5 truncate text-[10.5px] font-medium text-am-accent @[300px]/right:hidden"
+                              >
+                                {role ? role.roleTitle : '待定角色'}
+                              </div>
+                            )}
                           </div>
                           {activeMembers.length > 1 && (
                             <button
@@ -2630,7 +2668,7 @@ export function App() {
                               disabled={Boolean(memberBusyId)}
                               onClick={() => void handleToggleRoomMember(m.id)}
                               title={`将 ${m.name} 移出当前任务群`}
-                              className="rounded-[6px] p-1 text-am-muted opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-am-danger-soft hover:text-am-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
+                              className="shrink-0 rounded-[6px] p-1 text-am-muted opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-am-danger-soft hover:text-am-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
                             >
                               <UserMinus className="h-3.5 w-3.5" />
                             </button>
@@ -2641,20 +2679,22 @@ export function App() {
                           {role ? role.responsibilities : m.capabilities.summary}
                         </p>
 
-                        <div className="mt-2 flex items-center justify-between gap-1.5 text-[10.5px] text-am-muted">
-                          <span className="shrink-0">本群模型</span>
-                          <ModelPicker
-                            agentId={m.id}
-                            value={activeRoom.memberModelChoices?.[m.id]?.modelId}
-                            inheritLabel={
-                              m.defaultModel ? `花名册 (${m.defaultModel})` : '本机默认'
-                            }
-                            variant="compact"
-                            align="right"
-                            onChange={(nextModel) =>
-                              void handleUpdateRoomMemberModel(m.id, nextModel)
-                            }
-                          />
+                        <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] text-am-muted">
+                          <span className="shrink-0 whitespace-nowrap">本群模型</span>
+                          <div className="min-w-0">
+                            <ModelPicker
+                              agentId={m.id}
+                              value={activeRoom.memberModelChoices?.[m.id]?.modelId}
+                              inheritLabel={
+                                m.defaultModel ? `花名册 (${m.defaultModel})` : '本机默认'
+                              }
+                              variant="compact"
+                              align="right"
+                              onChange={(nextModel) =>
+                                void handleUpdateRoomMemberModel(m.id, nextModel)
+                              }
+                            />
+                          </div>
                         </div>
 
                         {memberAct && (
@@ -2781,20 +2821,32 @@ export function App() {
               ) : (
                 <>
                   <div className="am-paper-card space-y-1.5 rounded-2xl p-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-am-muted">当前分支</span>
-                      <span className="font-mono font-semibold text-am-ok">{gitStatus.branch}</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-am-muted">隔离模式</span>
-                      <span className="text-am-ink">
-                        {gitStatus.usingWorktree ? `独立 Worktree (基于 ${gitStatus.baseBranch})` : '直连原工作区'}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="shrink-0 whitespace-nowrap text-am-muted">当前分支</span>
+                      <span
+                        title={gitStatus.branch}
+                        className="min-w-0 truncate font-mono font-semibold text-am-ok"
+                      >
+                        {gitStatus.branch}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-am-muted">变更 / 领先提交</span>
-                      <span className="font-mono text-am-ink">
-                        {gitStatus.changedFiles.length} 个 / {gitStatus.aheadCommits} commits
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="shrink-0 whitespace-nowrap text-am-muted">隔离模式</span>
+                      <span
+                        title={
+                          gitStatus.usingWorktree
+                            ? `独立 Worktree (基于 ${gitStatus.baseBranch})`
+                            : '直连原工作区'
+                        }
+                        className="min-w-0 truncate text-am-ink"
+                      >
+                        {gitStatus.usingWorktree ? `Worktree (${gitStatus.baseBranch})` : '直连原工作区'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="shrink-0 whitespace-nowrap text-am-muted">变更 / 领先</span>
+                      <span className="am-tabular min-w-0 truncate font-mono text-am-ink">
+                        {gitStatus.changedFiles.length} 文件 · +{gitStatus.aheadCommits}
                       </span>
                     </div>
 
@@ -2833,18 +2885,18 @@ export function App() {
                           return (
                             <div
                               key={cp.id}
-                              className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-[11px] ${
+                              className={`flex flex-col gap-2 rounded-xl border px-2.5 py-2 text-[11px] @[300px]/right:flex-row @[300px]/right:items-center @[300px]/right:justify-between ${
                                 isSelected
                                   ? 'border-am-accent/40 bg-am-accent-soft'
                                   : 'border-am-border bg-am-subtle/60'
                               }`}
                             >
                               <div className="min-w-0 flex-1">
-                                <div className="truncate font-semibold text-am-ink">
+                                <div title={cp.label} className="truncate font-semibold text-am-ink">
                                   {cp.label}
                                 </div>
-                                <div className="mt-0.5 text-[10px] text-am-muted">
-                                  改动 {cp.changedFilesCount} 个文件 ·{' '}
+                                <div className="am-tabular mt-0.5 truncate text-[10px] text-am-muted">
+                                  改动 {cp.changedFilesCount} 文件 ·{' '}
                                   {new Date(cp.createdAt).toLocaleTimeString('zh-CN', {
                                     hour: '2-digit',
                                     minute: '2-digit',
@@ -2852,12 +2904,12 @@ export function App() {
                                   })}
                                 </div>
                               </div>
-                              <div className="flex shrink-0 items-center gap-1">
+                              <div className="flex shrink-0 items-center justify-end gap-1">
                                 <button
                                   type="button"
                                   disabled={gitLoading}
                                   onClick={() => void handleViewCheckpointDiff(cp)}
-                                  className="rounded-lg border border-am-border-strong bg-am-surface px-2 py-1 text-[10px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
+                                  className="whitespace-nowrap rounded-lg border border-am-border-strong bg-am-surface px-2 py-1 text-[10px] font-medium text-am-soft hover:bg-am-subtle hover:text-am-ink"
                                 >
                                   {isSelected ? '收起' : '单步Diff'}
                                 </button>
@@ -2866,7 +2918,7 @@ export function App() {
                                   disabled={gitLoading}
                                   onClick={() => void handleRollbackCheckpoint(cp)}
                                   title="回滚工作区到此检查点（自动保存回滚前备份）"
-                                  className="flex items-center gap-0.5 rounded-lg border border-am-accent/30 bg-am-accent-soft px-2 py-1 text-[10px] font-semibold text-am-accent hover:opacity-90"
+                                  className="flex items-center gap-0.5 whitespace-nowrap rounded-lg border border-am-accent/30 bg-am-accent-soft px-2 py-1 text-[10px] font-semibold text-am-accent hover:opacity-90"
                                 >
                                   <RotateCcw className="h-2.5 w-2.5" /> 回滚
                                 </button>
@@ -2929,19 +2981,23 @@ export function App() {
               )}
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="space-y-3">
               <button
                 type="button"
                 onClick={() => setShowUsageDashboard(true)}
-                className="am-paper-card flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left text-xs transition-colors duration-150 hover:border-am-border-strong"
+                title="打开全屏用量洞察与活动看板：53 周活跃热力图、速率趋势与缓存波动诊断"
+                className="am-paper-card am-pressable flex w-full items-center justify-between gap-2.5 rounded-2xl px-3 py-2.5 text-left text-xs hover:border-am-border-strong"
               >
-                <div>
-                  <div className="font-bold text-am-ink">打开全屏用量洞察与活动看板</div>
-                  <div className="mt-0.5 text-[10px] text-am-muted">
-                    53 周活跃热力图 · 速率趋势 · 缓存波动诊断
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[12px] font-semibold text-am-ink">
+                    <span className="@[320px]/right:hidden">用量洞察看板</span>
+                    <span className="hidden @[320px]/right:inline">打开全屏用量洞察与活动看板</span>
+                  </div>
+                  <div className="mt-0.5 truncate text-[10px] text-am-muted">
+                    53 周热力图 · 速率趋势 · 缓存诊断
                   </div>
                 </div>
-                <span className="rounded-lg bg-am-accent-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-am-accent">
+                <span className="shrink-0 whitespace-nowrap rounded-lg bg-am-accent-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-am-accent">
                   {isMac ? '⌘U' : 'Ctrl+U'}
                 </span>
               </button>
@@ -2950,14 +3006,14 @@ export function App() {
                   usage={roomUsage}
                   agentById={agentById}
                   compact
-                  title="当前任务群实时用量"
+                  title="本群实时用量"
                 />
               )}
               <UsageSummaryCard
                 usage={globalUsage}
                 agentById={agentById}
                 compact
-                title="本机所有任务累计 CLI 用量"
+                title="本机累计 CLI 用量"
               />
             </div>
           )}

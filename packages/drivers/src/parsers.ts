@@ -38,10 +38,34 @@ export function extractUsageObject(raw: unknown): DriverUsageInfo | undefined {
       0,
   );
   if (Number.isFinite(input) || Number.isFinite(output)) {
+    const rawInput = Number.isFinite(input) ? Math.max(0, Math.round(input)) : 0;
+    const rawOutput = Number.isFinite(output) ? Math.max(0, Math.round(output)) : 0;
+    const rawCached = Number.isFinite(cached) ? Math.max(0, Math.round(cached)) : 0;
+    const total = Number(obj.total_tokens ?? obj.totalTokens ?? NaN);
+    const thought = Number(obj.thoughtTokens ?? obj.thought_tokens ?? obj.reasoning_tokens ?? 0);
+    const safeThought = Number.isFinite(thought) ? Math.max(0, Math.round(thought)) : 0;
+
+    // 自动识别“未缓存输入 + 缓存读分桶上报”（如 Antigravity ACP）：
+    // 若 cached > input，或 provider 提供的 totalTokens 明显更贴近 input + cached + output，则规范为总输入含缓存的统一口径
+    let isExclusiveBuckets = rawCached > rawInput;
+    if (!isExclusiveBuckets && rawCached > 0 && Number.isFinite(total) && total > 0) {
+      const distInclusive = Math.min(
+        Math.abs(rawInput + rawOutput - total),
+        Math.abs(rawInput + rawOutput + safeThought - total),
+      );
+      const distExclusive = Math.min(
+        Math.abs(rawInput + rawCached + rawOutput - total),
+        Math.abs(rawInput + rawCached + rawOutput + safeThought - total),
+      );
+      if (distExclusive < distInclusive) {
+        isExclusiveBuckets = true;
+      }
+    }
+
     return {
-      inputTokens: Number.isFinite(input) ? Math.max(0, Math.round(input)) : 0,
-      outputTokens: Number.isFinite(output) ? Math.max(0, Math.round(output)) : 0,
-      cachedInputTokens: Number.isFinite(cached) ? Math.max(0, Math.round(cached)) : 0,
+      inputTokens: isExclusiveBuckets ? rawInput + rawCached : rawInput,
+      outputTokens: rawOutput,
+      cachedInputTokens: rawCached,
       exact: true,
     };
   }
